@@ -527,6 +527,7 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	 *
 	 * 【競合時にも landed を見る理由】切れた batch が、確認の読み取りより後にコミットされることが
 	 * ありうる。再試行で初めて競合になった場合だけ、もう一度確かめる。初回の競合は本物なので見ない。
+	 * 回数を使い切ったときも、最後の batch がコミット済みかもしれないので、諦める前に確かめる。
 	 *
 	 * 【ボツ案: 冪等キー列を足す】公式ドキュメントが勧める方法だが、ここではリソースの etag
 	 * (内容のハッシュ)が「書きたかった状態か」を既に表しており、migration を増やす利点がない。
@@ -546,9 +547,14 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 				if (attempt > 0 && (await landed.first()) !== null) return;
 				return await this.tryWriteBatch(owner, id, statements, etagCas);
 			} catch (error) {
-				if (attempt > 0 && error instanceof ConcurrencyConflictError && (await landed.first()) !== null) return;
+				const transient = isTransientD1Error(error);
 				const delay = WRITE_RETRY_DELAYS_MS[attempt];
-				if (delay === undefined || !isTransientD1Error(error)) throw error;
+				if (!transient || delay === undefined) {
+					const mayHaveLanded = transient || (attempt > 0 && error instanceof ConcurrencyConflictError);
+					// この読み取りの失敗は握りつぶさない。結果が不明なまま競合(412)を返すと変更が消える。
+					if (mayHaveLanded && (await landed.first()) !== null) return;
+					throw error;
+				}
 				// 本文は利用者の予定なので出さない。障害の頻度を後から追える最小限だけを残す。
 				console.warn(JSON.stringify({ event: "d1_write_retry", attempt: attempt + 1, message: String(error) }));
 				// 同じ障害に遭った並行リクエストが揃って戻らないよう、最大2倍までずらす。

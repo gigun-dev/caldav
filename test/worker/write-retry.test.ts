@@ -155,6 +155,15 @@ describe("D1CollectionUnitOfWork: 一時障害の再試行", () => {
 		expect(t.flaky.calls()).toBe(4);
 	});
 
+	it("最後の再試行がコミット後に切れても、保存できていれば成功にする", async () => {
+		const before = { fail: "before", message: LOST } as const;
+		const t = await setup("last-landed", [before, before, before, { fail: "after", message: LOST }]);
+		await t.save(t.flaky.db, "New", { kind: "create" });
+		expect(await t.current()).toContain("SUMMARY:New");
+		expect(await t.counter()).toBe(1);
+		expect(t.flaky.calls()).toBe(4);
+	});
+
 	it("一時障害でないエラーは再試行せず、競合にも言い換えない", async () => {
 		const t = await setup("permanent", [{ fail: "before", message: "D1_ERROR: no such column: x: SQLITE_ERROR" }]);
 		await expect(t.save(t.flaky.db, "New", { kind: "create" })).rejects.toThrow("no such column");
