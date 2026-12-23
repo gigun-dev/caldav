@@ -396,8 +396,37 @@ export class D1CalendarObjectResourceRepository implements CalendarObjectResourc
 	}
 }
 
+/**
+ * 一時障害で書き込みを再試行する前の待ち時間(ms)。要素数 = 再試行の上限回数。
+ * D1 の再起動や接続断は短時間で戻ることが多い一方、クライアントは応答を待っているので、
+ * 合計を1秒前後(jitter 込みで最大 1.4 秒)に収める。
+ */
+const WRITE_RETRY_DELAYS_MS = [100, 200, 400];
+
+/**
+ * 再試行で直りうる D1 のエラーか。
+ *
+ * D1 はエラーコードを返さず文言でしか区別できない。以下は公式の「List of D1_ERRORs」で
+ * "Retry the operation" とされているもの(developers.cloudflare.com/d1/observability/debug-d1/)。
+ * 過負荷・CPU 超過・サイズ超過は、再試行すると悪化するか必ず再発するので含めない。
+ */
+function isTransientD1Error(error: unknown): boolean {
+	const message = String(error);
+	return [
+		"Network connection lost",
+		"Replica disconnected from primary",
+		"Cannot resolve D1 DB due to transient issue",
+		"DB storage caused object to be reset",
+		"reset because its code was updated",
+	].some((text) => message.includes(text));
+}
+
 export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
-	constructor(private readonly db: D1Database) {}
+	/** @param sleep 再試行前の待ち。テストが実時間を待たずに済むよう差し替え可能にしている。 */
+	constructor(
+		private readonly db: D1Database,
+		private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	) {}
 
 	/**
 	 * saveResource/deleteResource が共有する batch 実行ヘルパー。3文構成
@@ -433,7 +462,12 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	 *     calendar_objects の PK 制約違反がここに来る(= 同一 URI への TOCTOU create を検知)。
 	 *   - D1 の実行モデルや将来の実装変更に余計な前提を置かない(R-7 で「偶発的な砦が生の 500 に
 	 *     なっていた」反省の再発防止)。
-	 * 万一ここに来たら ConcurrencyConflictError(412)に正規化する — クライアントが再送すれば
+	 * 【2026-12-24 修正: 競合に正規化するのは一意制約の違反だけ】以前は batch の全エラーを
+	 * ConcurrencyConflictError にしていたため、D1 の接続断まで 412 になっていた。iOS は 412 で
+	 * 全件同期を始め、未送信の変更をサーバーの内容で上書きする(docs/modeling/06「PUT が失敗した
+	 * ときの挙動」)。競合でないものを 412 と言うと利用者の変更が消えるので、制約違反以外は
+	 * 元のエラーのまま投げる(→500)。
+	 * 一意制約の違反でここに来たら ConcurrencyConflictError(412)に正規化する — クライアントが再送すれば
 	 * 直る種類の失敗として扱うのが 500 より安全。
 	 *
 	 * 【S-B: etagCas フラグで「0 行」の解釈を切り替える】
@@ -445,7 +479,7 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	 *   ここでは①ではなく③を見る: match 経路で①が0行になるのは「行不在 or etag ずれ」の両方だが、
 	 *   どちらも「取得し直して再送」で解ける競合なので、③の0行=競合の一本判定で足りる。
 	 */
-	private async executeWriteBatch(
+	private async tryWriteBatch(
 		owner: PrincipalRef,
 		id: CollectionId,
 		statements: D1PreparedStatement[],
@@ -454,9 +488,10 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 		let results: D1Result[];
 		try {
 			results = await this.db.batch(statements);
-		} catch {
-			// PK 制約違反等(上のコメント【②の制約違反 catch を残す理由】)。
-			throw new ConcurrencyConflictError(owner, id);
+		} catch (error) {
+			// PK / uid の一意制約違反(上のコメント【②の制約違反 catch を残す理由】)。
+			if (String(error).includes("UNIQUE constraint failed")) throw new ConcurrencyConflictError(owner, id);
+			throw error;
 		}
 		if (etagCas) {
 			// match 経路: 末尾③(object 書き込み)が0行 = expected etag とずれた = 競合。
@@ -476,11 +511,65 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	}
 
 	/**
+	 * tryWriteBatch を、D1 の一時障害のときだけ再試行する。
+	 *
+	 * 【なぜサーバー側で吸収するか】iOS のリマインダーは PUT が一度失敗すると同じ変更を再送しない
+	 * (docs/modeling/06)。D1 が自動で再試行するのは読み取り専用クエリだけで、書き込みは対象外。
+	 *
+	 * 【なぜ単純に繰り返さないか】接続断のエラーは「コミットされなかった」ことを意味しない。
+	 * コミット済みの batch を繰り返すと、create は PK 違反、match は etag ずれになり、自分の書き込みを
+	 * 他者との競合と誤認し、overwrite は token を余分に進める。
+	 * そこで繰り返す前に、目的の状態に既になっているか(landed)を読んで確かめる。
+	 *
+	 * 【残る穴】overwrite がコミット後に切れ、再試行までの1秒ほどの間に他者が同じリソースを更新すると、
+	 * landed では見分けられず他者の更新を上書きする。overwrite は元々「最後の書き込みが勝つ」指定なので
+	 * 許容する。match / create はこの場合も競合になり、上書きしない。
+	 *
+	 * 【競合時にも landed を見る理由】切れた batch が、確認の読み取りより後にコミットされることが
+	 * ありうる。再試行で初めて競合になった場合だけ、もう一度確かめる。初回の競合は本物なので見ない。
+	 *
+	 * 【ボツ案: 冪等キー列を足す】公式ドキュメントが勧める方法だが、ここではリソースの etag
+	 * (内容のハッシュ)が「書きたかった状態か」を既に表しており、migration を増やす利点がない。
+	 *
+	 * @param landed 目的の状態になっていれば1行返す SELECT。
+	 */
+	private async executeWriteBatch(
+		owner: PrincipalRef,
+		id: CollectionId,
+		statements: D1PreparedStatement[],
+		etagCas: boolean,
+		landed: D1PreparedStatement,
+	): Promise<void> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				// 初回は確認しない(正常系の往復を増やさない)。
+				if (attempt > 0 && (await landed.first()) !== null) return;
+				return await this.tryWriteBatch(owner, id, statements, etagCas);
+			} catch (error) {
+				if (attempt > 0 && error instanceof ConcurrencyConflictError && (await landed.first()) !== null) return;
+				const delay = WRITE_RETRY_DELAYS_MS[attempt];
+				if (delay === undefined || !isTransientD1Error(error)) throw error;
+				// 本文は利用者の予定なので出さない。障害の頻度を後から追える最小限だけを残す。
+				console.warn(JSON.stringify({ event: "d1_write_retry", attempt: attempt + 1, message: String(error) }));
+				// 同じ障害に遭った並行リクエストが揃って戻らないよう、最大2倍までずらす。
+				await this.sleep(delay * (1 + Math.random()));
+			}
+		}
+	}
+
+	/** landed 用: uri の生存行が指定した etag(= 書きたかった内容)になっているか。 */
+	private savedStatement(owner: PrincipalRef, id: CollectionId, resource: CalendarObjectResource): D1PreparedStatement {
+		return this.db.prepare(
+			"SELECT 1 FROM calendar_objects WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ? AND deleted_at IS NULL",
+		).bind(owner, id, resource.uri, resource.etag.hex);
+	}
+
+	/**
 	 * ①採番 UPDATE + ②sync_changes INSERT を組み立てる(save/delete 共通)。
 	 * precondition が match のときだけ、①②を expected etag の EXISTS でゲートして
 	 * 「etag がずれていたら counter を進めず変更ログも書かない」ようにする(③だけをガードすると
 	 * batch は atomic でも 0 行は error でないため①②が commit されてしまい、counter だけ進んで
-	 * ③が空振りする不整合が起きる。だから①②③を揃ってゲートする — executeWriteBatch のコメント)。
+	 * ③が空振りする不整合が起きる。だから①②③を揃ってゲートする — tryWriteBatch のコメント)。
 	 */
 	private bumpAndLogStatements(
 		owner: PrincipalRef,
@@ -578,7 +667,7 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 			);
 		} else if (precondition.kind === "create") {
 			// S-B: 新規作成。素の INSERT(ON CONFLICT なし)。並行 create が先に入っていれば PK
-			// 制約違反 → executeWriteBatch の catch で ConcurrencyConflictError(TOCTOU create を検知)。
+			// 制約違反 → tryWriteBatch の catch で ConcurrencyConflictError(TOCTOU create を検知)。
 			statements.push(
 				this.db.prepare(
 					`INSERT INTO calendar_objects(owner, collection_id, uri, etag, ics, component_kind, uid, updated_at, first_occurrence, last_occurrence)
@@ -604,7 +693,7 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 				),
 			);
 		}
-		await this.executeWriteBatch(owner, id, statements, precondition.kind === "match");
+		await this.executeWriteBatch(owner, id, statements, precondition.kind === "match", this.savedStatement(owner, id, resource));
 	}
 
 	async deleteResource(
@@ -639,7 +728,12 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 				).bind(deletedAt, owner, id, uri),
 			);
 		}
-		await this.executeWriteBatch(owner, id, statements, precondition.kind === "match");
+		// landed: 生存行が無ければ削除は済んでいる(誰が消したかは問わない。DELETE の目的は達している)。
+		const deleted = this.db.prepare(
+			`SELECT 1 WHERE NOT EXISTS (
+			   SELECT 1 FROM calendar_objects WHERE owner = ? AND collection_id = ? AND uri = ? AND deleted_at IS NULL)`,
+		).bind(owner, id, uri);
+		await this.executeWriteBatch(owner, id, statements, precondition.kind === "match", deleted);
 	}
 
 	/**
@@ -678,7 +772,14 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 				 WHERE owner = ? AND collection_id = ? AND uri = ? AND deleted_at IS NOT NULL`,
 			).bind(newUri, Date.now(), owner, id, currentUri),
 		);
-		await this.executeWriteBatch(owner, id, statements, false);
+		// landed: 退避中の行が消え、newUri に生存行がある = 復元済み。生存行だけで判断しないのは、
+		// 並行する新規作成が同じ newUri を取った場合に、未復元を成功と誤らないため。
+		const restored = this.db.prepare(
+			`SELECT 1 FROM calendar_objects WHERE owner = ?1 AND collection_id = ?2 AND uri = ?3 AND deleted_at IS NULL
+			   AND NOT EXISTS (SELECT 1 FROM calendar_objects
+			                   WHERE owner = ?1 AND collection_id = ?2 AND uri = ?4 AND deleted_at IS NOT NULL)`,
+		).bind(owner, id, newUri, currentUri);
+		await this.executeWriteBatch(owner, id, statements, false, restored);
 	}
 }
 

@@ -355,7 +355,7 @@ export interface DeletedObject {
  * 412 の意図した経路は ETagConditionError になった。このエラー型が残っているのは:
  *   - D1 実装で sync_changes の PK 制約違反等、理論上到達しないはずの競合の現れを
  *     生の 500 でなく「再送すれば直る 412」へ正規化する最後の防波堤(repositories.ts の
- *     executeWriteBatch コメント参照)。
+ *     tryWriteBatch コメント参照)。
  *   - presentation 層の 412 マッピング(app.ts)自体は据え置きで害がない。
  *
  * 【なぜ domain ではなく application/ports に置くのか】
@@ -369,6 +369,8 @@ export interface DeletedObject {
  * update-event/update-todo(意味的パッチを持つ UC)には「ETag 不一致時に1回だけ
  * re-read→re-patch」の自動リトライを入れたが、それは UC 層の判断(パッチの再適用が
  * 安全だと UC だけが知っている)であって UoW の責務ではない。
+ * 2026-12-24: ここで言うのは**競合**の再試行。永続化層の一時障害(接続断など)を実装の内側で
+ * 再試行することは、呼び出し側に見えない技術的関心事なので D1 実装が持つ(repositories.ts)。
  */
 export class ConcurrencyConflictError extends Error {
 	readonly kind = "ConcurrencyConflictError" as const;

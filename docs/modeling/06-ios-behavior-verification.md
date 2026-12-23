@@ -758,7 +758,9 @@ V5 の確定を受け、時刻付き due(DATE-TIME;TZID)を独立 alarm フィ�
 
 サーバーへの含意:
 
-- `src/app.ts` の想定外エラーは 500 になる。PUT 中の一時障害は、利用者の変更が黙って失われる原因になる。
+- PUT 中の一時障害は、利用者の変更が黙って失われる原因になる。端末が再送しないので、D1 の書き込みは
+  サーバー内で再試行する(`src/infrastructure/d1/repositories.ts` の `executeWriteBatch`)。
+- 競合でない失敗を 412 で返してはならない。5xx なら変更は端末に残るが、412 は直後の全件同期で失わせる。
 - 412 を返すのは正しいが、全件同期のきっかけになる。
 - multiget の応答に空白だけの `href` を入れると `remindd` が落ちる(`CoreDAVContainerMultiGetTask` で例外)。
   検証専用サーバーの不具合で踏んだもの。
