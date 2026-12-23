@@ -739,6 +739,33 @@ V5 の確定を受け、時刻付き due(DATE-TIME;TZID)を独立 alarm フィ�
 - presentation: `server.ts` の create-todo/update-todo に `locationReminder` 入力を追加。
   structuredLocation 明示 or `autoResolveLocation` で座標解決 → 解決不能はツールエラー。
 
+## PUT が失敗したときの挙動(2026-12-24、iOS 27.3 Simulator `remindd` で実測)
+
+失敗を注入できる検証専用サーバー(127.0.0.1、本作のコードではない)に対し、純正リマインダーで
+作成・編集した結果。実機では未確認。カレンダー側(`dataaccessd`)も未確認。
+
+| サーバーの応答 | 端末の動き |
+| --- | --- |
+| 新規 PUT に 503 を 1 回 | そのリストの同期を中断。40 秒待っても、別の項目の同期でも、アプリの再起動でも**再送しない**。画面には残り、エラーも出ない |
+| 新規 PUT に 400 を 1 回 | sync-collection へ進む。以後は 503 と同じく再送しない |
+| 更新 PUT に 503 を 1 回 | 再送しない。端末とサーバーの内容が食い違ったままになる |
+| 失敗した項目を端末で編集し直す | PUT を送る(新規は同じ URL に `If-None-Match: *`)。これで回復した |
+| 更新 PUT に 412(サーバー側が先に変わっていた) | sync-collection → multiget → 同じ更新の中で PROPFIND Depth 0 → 1 の全件同期。編集は端末の方が後でも**サーバーの内容が残った** |
+
+**送れなかった新規項目は、あとで全件同期が起きると端末からも消える。** 503 を受けた項目がある状態で
+別の項目が 412 になると、一覧にない項目として消えた(1 回再現。400 を受けた項目でも、途中に
+`remindd` のクラッシュを挟んだ状態で 1 回観測)。
+
+サーバーへの含意:
+
+- `src/app.ts` の想定外エラーは 500 になる。PUT 中の一時障害は、利用者の変更が黙って失われる原因になる。
+- 412 を返すのは正しいが、全件同期のきっかけになる。
+- multiget の応答に空白だけの `href` を入れると `remindd` が落ちる(`CoreDAVContainerMultiGetTask` で例外)。
+  検証専用サーバーの不具合で踏んだもの。
+
+sync-collection の要求プロパティは `getcontenttype` と `getetag` の 2 つ。初回は空の token を送らず、
+PROPFIND Depth 0 → 1 で一覧を取る。
+
 ## 残る受け入れ境界
 
 現行のカード試用は[モバイル操作監査](../task-card-mobile-ux-review-2026-10-03.md)へ集約する。
