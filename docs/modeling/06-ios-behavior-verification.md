@@ -835,6 +835,34 @@ LOCATION の文字だけを変えたときは、食い違う座標を外す(`rep
 - タスクでは、開始日の一部を iOS が送らず、送った DTSTART も受信時に使わない。EventKit で作った位置通知は同じ UID の
   VALARM 2 つとして送られ、受け直すと消える。標準リマインダーで作った位置通知(A9)は VALARM 1 つ。
 
+## サーバー側で変えたタスク・予定を iOS がどう受け取るか(2026-12-24、iPhone 12 mini / iOS 27.3)
+
+本作のアプリ(保存先だけインメモリ)に実機をつなぎ、サーバー側でタスク 25 件・予定 6 件を作成・変更し、
+端末の内容(EventKit と標準アプリの画面)と、題名を変えたときに送り返す PUT を調べた。ReminderKit の静的解析とも一致した。
+
+### リマインダー
+
+| サーバー側の状態 | iOS の動き |
+| --- | --- |
+| `DESCRIPTION` / `URL` をプロパティごと消す | **消えない**。古い内容が端末に残り、次の編集で PUT に復活する。メモは空の `DESCRIPTION:` なら消える(URL の消し方は未確認) |
+| `DUE`・`VALARM`・`COMPLETED` 一式を消す | 期日・通知・完了が消える |
+| `X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR` がある | カレンダーは期日ではなく**この日に表示する**。繰り返しでは無視し、送り返すときに外す |
+| 期日だけ変えて上の日付を残す | カレンダーでは古い日に出続ける。プロパティを外せば新しい期日に出る |
+| `DTSTART` が `DUE` より前、または `DTSTART` だけ | 開始日は読まない。`DTSTART`=`DUE` に書き換え、期日がなければ `DTSTART` を落とす |
+| `DTSTART` + `DURATION` | 期日なしと扱う。`DTSTART` だけ落として `DURATION` を残す。期日を付けると `DUE` と `DURATION` が併存する |
+| `STATUS` が `IN-PROCESS` / `CANCELLED`、`PERCENT-COMPLETE:50` | 未完了と扱い、`NEEDS-ACTION` に書き換えて進捗を落とす |
+| `CATEGORIES`・`LOCATION`・`RELATED-TO`・`CLASS`・`X-FOO` | 表示しないが、そのまま送り返す |
+| 期日のない繰り返し | 取り込むが、EventKit からは編集を保存できない |
+
+- iOS 自身も、期日を別の値に変えるとカレンダー用の日付を外す(同じ値なら残す)。サーバーも同じ規則にした(`patchVTodoFields`)。
+- `DURATION` が残った 2 つの形は I4 違反として 403 にしていて、iOS での編集が失われていた。受理に変えた(03 の I4)。
+
+### 予定
+
+- `DESCRIPTION`・`URL`・`LOCATION` は、リマインダーと違い、プロパティごと消せば端末でも消える。
+- `ACTION:NONE` の既定の通知は送り返されるが、`X-APPLE-DEFAULT-ALARM` は落ちる。
+- 通知のない予定に iOS が既定の通知を足すかは未確認(端末の「デフォルトの通知の時間」が「なし」だったため)。
+
 ## 残る受け入れ境界
 
 現行のカード試用は[モバイル操作監査](../task-card-mobile-ux-review-2026-10-03.md)へ集約する。

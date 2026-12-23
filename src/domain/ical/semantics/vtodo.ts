@@ -4,7 +4,8 @@
 //
 // VEVENT と同じく「Component を包む読み取りレンズ + validate」。書き込みは将来の PUT で。
 // VTODO 特有の点:
-//   - 期限は DUE(§3.8.2.3)。DUE と DURATION は排他(I4)で、DURATION 側は DTSTART 必須。
+//   - 期限は DUE(§3.8.2.3)。DUE と DURATION は排他で、DURATION 側は DTSTART 必須(ただし iOS が
+//     違反した形を送るので validate では拒否しない。併存時は DUE を優先して読む)。
 //   - COMPLETED(§3.8.2.1)は「完了時刻」で UTC DATE-TIME MUST。
 //   - PERCENT-COMPLETE(§3.8.1.8)は 0..100 の整数。PRIORITY(§3.8.1.9)は 0..9 の整数。
 //   - STATUS: NEEDS-ACTION|COMPLETED|IN-PROCESS|CANCELLED(§3.8.1.11)。
@@ -69,7 +70,7 @@ export class VTodo {
 		return p !== undefined ? parseDateOrDateTime(p) : undefined;
 	}
 
-	/** DUE(§3.8.2.3)。期限。DURATION と排他(I4)。値型は DTSTART と一致 MUST(I6 相当)。 */
+	/** DUE(§3.8.2.3)。期限。DURATION と併存していればこちらを優先する。値型は DTSTART と一致 MUST(I6 相当)。 */
 	get due(): CalDate | CalDateTime | undefined {
 		const p = firstProp(this.component, "DUE");
 		return p !== undefined ? parseDateOrDateTime(p) : undefined;
@@ -258,7 +259,7 @@ export class VTodo {
 	// いるので、"読めない・消える" ことはない。型付きアクセサが要る場面が来たら追加する。
 
 	// ---------------------------------------------------------------------------
-	// validate: I2 / I4(DUE/DURATION 排他 + DUE>DTSTART)/ I5 / I6(DUE・UNTIL の値型一致)
+	// validate: I2 / I4(DUE>=DTSTART)/ I5 / I6(DUE・UNTIL の値型一致)
 	//           + カーディナリティ + 配下 VALARM
 	// ---------------------------------------------------------------------------
 	validate(): InvariantViolation[] {
@@ -289,16 +290,13 @@ export class VTodo {
 			});
 		}
 
-		// --- I4: DUE と DURATION 排他。DURATION には DTSTART 必須(§3.6.2)------------
-		const hasDue = firstProp(c, "DUE") !== undefined;
-		const hasDuration = firstProp(c, "DURATION") !== undefined;
-		const hasDtstart = firstProp(c, "DTSTART") !== undefined;
-		if (hasDue && hasDuration) {
-			add("I4", "DUE and DURATION must not both be present (§3.6.2)");
-		}
-		if (hasDuration && !hasDtstart) {
-			add("I4", "DURATION requires DTSTART in VTODO (§3.6.2)");
-		}
+		// --- I4: DUE と DURATION の排他・DURATION の DTSTART 必須(§3.6.2)は検証しない ------------
+		// 2026-12-24 実機(iPhone 12 mini / iOS 27.3): iOS は VTODO の DTSTART を読まず、期日なしなら DTSTART を
+		// 落とし、期日ありなら DTSTART=DUE に書き換えるが、知らない DURATION は元のまま送り返す。つまり
+		// 他クライアントが作った DTSTART+DURATION のタスクを iOS で編集すると、必ずどちらかの違反になる。
+		// 403 を返すと iOS はその編集を捨てるので(docs/modeling/06)、違反でも受理する。
+		// サーバー自身は作らない(vtodo-patch.ts の applyDuePatch)。PUT で DURATION を取り除く案は、
+		// 送られた内容と保存内容が食い違い、strong ETag を返せなくなるので採らない。
 
 		// --- I6 相当: DUE の値型は DTSTART と一致 MUST + I4: DUE は DTSTART より後 MUST(§3.8.2.3)----
 		const dtstartProp = firstProp(c, "DTSTART");

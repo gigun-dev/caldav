@@ -222,12 +222,14 @@ function computeVTodoBounds(todo: VTodo, opts: ComputeOccurrenceBoundsOptions): 
 
 	const at = (v: CalDate | CalDateTime): number => instantOf(v, opts.zoneOf);
 
+	// DURATION より先に見る。表に両方ある行は無いが、iOS は他クライアント発の DURATION を残したまま
+	// DUE を付けて送り(vtodo.ts の I4 コメント)、画面には DUE を出す。
+	if (dtstart !== undefined && due !== undefined) {
+		return { firstMillis: at(dtstart), lastMillis: at(due) };
+	}
 	if (dtstart !== undefined && duration !== undefined) {
 		const end = effectiveEventPeriod({ dtstart, duration }, { zoneOf: opts.zoneOf, floatingTimeZone: "UTC" }).endMillis;
 		return { firstMillis: at(dtstart), lastMillis: end };
-	}
-	if (dtstart !== undefined && due !== undefined) {
-		return { firstMillis: at(dtstart), lastMillis: at(due) };
 	}
 	if (dtstart !== undefined) {
 		const v = at(dtstart);
