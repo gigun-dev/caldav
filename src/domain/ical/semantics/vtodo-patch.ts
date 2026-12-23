@@ -61,6 +61,11 @@ export type VTodoDuePatch =
 	// 期日を外す(DTSTART/DUE を取り除く)。
 	| { readonly kind: "remove" };
 
+// iOS がカレンダーに出す日を期日とは別に決める Apple 拡張。iOS は期日が別の値に変わったときと、
+// 繰り返しを付けたときにこれを外す(docs/modeling/06、2026-12-24 実機)。カレンダーは DUE より優先して
+// この日を使うため、残すとサーバーから期日を動かしても古い日に表示され続ける。
+const CALENDAR_DISPLAY_DATE = "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR";
+
 /** patchVTodoFields の入力。与えられたフィールドのみを upsert する(undefined は無視)。 */
 export interface VTodoPatchFields {
 	/** SUMMARY(§3.8.1.12)。意味的な文字列(エスケープ前)。 */
@@ -128,6 +133,8 @@ export function patchVTodoFields(vtodo: Component, fields: VTodoPatchFields): Co
 		out = upsertProperty(out, "SUMMARY", encodeText(fields.summary));
 	}
 	if (fields.description !== undefined) {
+		// 空文字でもプロパティは消さず、空の DESCRIPTION を書く。iOS のリマインダーは DESCRIPTION が無いと
+		// 「変更なし」とみなし、古いメモを残して次の編集で復活させる(2026-12-24 実機、docs/modeling/06)。
 		out = upsertProperty(out, "DESCRIPTION", encodeText(fields.description));
 	}
 	if (fields.location !== undefined) {
@@ -154,10 +161,16 @@ export function patchVTodoFields(vtodo: Component, fields: VTodoPatchFields): Co
 		} else {
 			// RRULE 全置換(部分マージしない)。formatRecurrenceRule でドメイン型を RRULE 文字列に。
 			out = upsertProperty(out, "RRULE", formatRecurrenceRule(fields.recurrence));
+			// iOS は繰り返しの間この日付を無視するが、完了スナップショット(RRULE なし)では再び使ってしまう。
+			out = removeProperty(out, CALENDAR_DISPLAY_DATE);
 		}
 	}
 	if (fields.due !== undefined) {
+		const before = dueIdentity(out);
 		out = applyDuePatch(out, fields.due);
+		// 同じ期日の書き直しでは残す。エージェントが全項目を送り直しただけで、利用者がカレンダーで
+		// 動かした表示日を消さないため(iOS も値が同じなら消さない)。
+		if (dueIdentity(out) !== before) out = removeProperty(out, CALENDAR_DISPLAY_DATE);
 	}
 	if (fields.priority !== undefined) {
 		if (fields.priority === 0) {
@@ -170,6 +183,12 @@ export function patchVTodoFields(vtodo: Component, fields: VTodoPatchFields): Co
 	return out;
 }
 
+/** 期日が変わったかを比べるための値。DATE / DATE-TIME と TZID の違いも「別の期日」とみなす。 */
+function dueIdentity(vtodo: Component): string | undefined {
+	const due = firstProp(vtodo, "DUE");
+	return due && [paramFirst(due, "VALUE") ?? "", paramFirst(due, "TZID") ?? "", due.value].join("|");
+}
+
 /**
  * VTodoDuePatch を VTODO に適用する(DTSTART/DUE の upsert/削除 + RRULE:UNTIL 値型追従)。
  *
@@ -177,7 +196,10 @@ export function patchVTodoFields(vtodo: Component, fields: VTodoPatchFields): Co
  * iOS 実機キャプチャどおり(vtodo-write.ts buildVTodoCalendar と同じ規約)。DTSTART は
  * RRULE のアンカーでもあるため、反復 VTODO では DTSTART が必須(§3.8.5.3)。
  */
-function applyDuePatch(vtodo: Component, due: VTodoDuePatch): Component {
+function applyDuePatch(original: Component, due: VTodoDuePatch): Component {
+	// DTSTART + DURATION で期間を表すタスク(他クライアント発)に DUE を足すと両者が併存し、DTSTART を
+	// 消すと DURATION だけが残る。どちらも §3.6.2 の MUST 違反なので、期日を書くときは必ず外す。
+	const vtodo = removeProperty(original, "DURATION");
 	if (due.kind === "remove") {
 		// 期日を外す(DTSTART/DUE を除去)。
 		// 【防御的 throw: RRULE ありは呼び出し側で拒否済みのはず】DTSTART は RRULE の
