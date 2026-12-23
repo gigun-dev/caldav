@@ -61,13 +61,13 @@ wrangler dev(port 8787)
 
 **【A9 と G3 の X-APPLE-STRUCTURED-LOCATION 形式の混同注意(2026-07-24 追記)】** 同じプロパティ名でも
 本作サーバーが書く形式は2経路で異なる。混同しないこと:
-- **VEVENT(本採用・G3)**: `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE;X-APPLE-RADIUS:geo:lat,lon`
-  (**X-ADDRESS を書かない**・REFERENCEFRAME なし)。地図表示専用。
-  `VEVENT_STRUCTURED_LOCATION_OPTIONS`(structured-location-write.ts)経由。
+- **VEVENT(本採用・G3)**: `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE;X-ADDRESS;X-APPLE-RADIUS:geo:lat,lon`
+  (LOCATION を「名前 + 改行 + 住所」に揃える。REFERENCEFRAME なし)。地図表示専用。
+  `buildEventLocation`(structured-location-write.ts)経由。
 - **VTODO proximity(A9・fixtures/real-ios/vtodo-proximity-alarm.ics 由来)**: VALARM 内に
   `X-ADDRESS` を含み `X-APPLE-REFERENCEFRAME=1` が付く別形式(geofence 用。iOS 実機 PUT をそのまま
   バイト忠実フィクスチャ化したもので、VEVENT 側の「本採用」の対象外)。
-  `buildProximityStructuredLocationProperty`(valarm-write.ts)は options を渡さず従来どおり
+  `buildProximityStructuredLocationProperty`(valarm-write.ts)も
   X-ADDRESS 込みで書く(G1/G2 の実機ゲート対象・本タスクでは変更しない)。
 
 ### B. プロトコル挙動の前提(これから実装する CalDAV リソース層)
@@ -719,13 +719,12 @@ V5 の確定を受け、時刻付き due(DATE-TIME;TZID)を独立 alarm フィ�
   出し、geo 有り=地図ピン、geo 無し=LOCATION テキストのみ、が期待どおり表示されることを実機確認する。~~
   ✅ **PASSED(2026-07-24)**: geo 有り=地図ピン側を実機確認。サーバー発 VEVENT が iOS カレンダーで
   「地図ピン + タップ可能な場所 + 出発時刻(Time to Leave)」を **X-APPLE-MAPKIT-HANDLE 無し**で
-  表示できることを確認した。成立条件は `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE;
-  X-APPLE-RADIUS:geo:lat,lon`(**X-ADDRESS を書かない**)。阻害要因は X-ADDRESS の存在 +
-  X-APPLE-RADIUS の欠落だった(ical-generator issue #236 の報告と一致)。
+  表示できることを確認した。当時は「X-ADDRESS の存在と X-APPLE-RADIUS の欠落が阻害要因」と
+  結論したが、**誤りだった(2026-12-24 訂正)**。本当の原因は LOCATION が名前だけで、iOS が組み立てる
+  「名前 + 改行 + 住所」と一致しなかったこと。下の「場所の座標を iOS が採用する条件」を参照。
   handle(X-APPLE-MAPKIT-HANDLE)は非公開バイナリ blob で捏造不可能だが、デコード調査で
   中身は不透明な place ID を含むだけと判明し、地図表示の成立自体には不要だった。
-  本採用の実装は `structured-location-write.ts` の `VEVENT_STRUCTURED_LOCATION_OPTIONS`
-  (`omitAddress: true` + `defaultRadiusMeters: 100`)。geo 無し側(LOCATION テキストのみ degrade)は
+  実装は `structured-location-write.ts` の `buildEventLocation`。geo 無し側(LOCATION テキストのみ degrade)は
   #45 スライス B の既存実装のまま(このセッションでは未再検証だが、iOS 側で新規動作させる要素が
   無いため実機ゲート対象外と判断)。
 
@@ -809,6 +808,32 @@ PUT の 400 と 412 もカレンダーでは 403 と同じ扱いになる(静的
 
 `Z` のない UTC を `floatingTimeZone` で解釈すると元の回と一致せず、元の回が残って二重になる。
 展開では、マスターが非 floating なら UTC と読む(`recurrenceIdInstant`)。
+
+## 場所の座標を iOS が採用する条件(2026-12-24、iOS 27.3)
+
+iOS 27.3 の CalendarDatabase の静的解析と、同じ iCalendar 部品を持つ Mac で実際に読ませた結果。
+
+- X-TITLE と X-ADDRESS から「名前 + 改行 + 住所」を組み立て、**LOCATION と完全一致したときだけ**座標を採用する。
+  違えば座標・半径・住所を捨て、LOCATION の文字だけを残す。X-APPLE-RADIUS は無くても採用される。
+- パラメータ値に TEXT のエスケープは適用されない。`\,` はバックスラッシュが残って一致しなくなる。
+  COMMA などは DQUOTE で囲むだけでよい。例外は改行で、`\n` も `\\n` も改行として読む(iOS は `\\n` で書く)。
+- 値の末尾が `\` だと、閉じる DQUOTE と合わさって行を読めない。RFC 6868 の `^` は解釈しない。
+- 住所が名前で始まると、重なりを独自に削ってから比べる(「東京」+「東京都千代田区1」→「東京⏎都千代田区1」)。
+- DQUOTE を含む場所は、iOS が X-TITLE からだけ DQUOTE を除いて送るので、受け直すと座標が消える。
+- VALARM の中(リマインダーの位置通知)では LOCATION と比べない。
+
+サーバーは LOCATION と X-APPLE-STRUCTURED-LOCATION を必ず組で作る(`buildEventLocation`)。
+LOCATION の文字だけを変えたときは、食い違う座標を外す(`replaceEventLocationText`)。
+
+本作のアプリ(保存先だけインメモリ)を iOS 27.3 Simulator につないだ結果:
+
+- サーバー発の場所 14 通り(区切り文字・複数行・DQUOTE・バックスラッシュなど)すべてで座標が残った。標準カレンダーの
+  予定詳細に、名前・住所・地図のピンが出た。iOS で題名を編集して送り返しても、住所と座標は残った。
+- サーバー発の位置通知は、到着・出発とも場所と向きが読まれた(実際に鳴るかは未確認)。
+- iOS が作った予定 36 件・タスク 17 件の PUT は拒否 0 件。サーバーは全件を送られた内容のまま返した。
+- アカウントを入れ直すと、予定は 2 件を除き元どおり。差は DQUOTE を含む場所の座標と、メモの制御文字。
+- タスクでは、開始日の一部を iOS が送らず、送った DTSTART も受信時に使わない。EventKit で作った位置通知は同じ UID の
+  VALARM 2 つとして送られ、受け直すと消える。標準リマインダーで作った位置通知(A9)は VALARM 1 つ。
 
 ## 残る受け入れ境界
 

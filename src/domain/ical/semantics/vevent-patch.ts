@@ -28,10 +28,10 @@ import { encodeText } from "../values/text-value";
 import { buildStartRelativeAlarm, isStartRelativeAlarm } from "./vevent-alarm";
 import {
 	removeStructuredLocationProperty,
-	upsertStructuredLocationProperty,
+	replaceEventLocationText,
+	upsertEventLocation,
 	structuredLocationHasGeo,
 	structuredLocationDegradeText,
-	VEVENT_STRUCTURED_LOCATION_OPTIONS,
 	type StructuredLocationInput,
 } from "./structured-location-write";
 import { type CalDateTime } from "../values/cal-date-time";
@@ -70,7 +70,7 @@ export interface VEventPatchFields {
 	description?: string;
 	/**
 	 * LOCATION(§3.8.1.7)。vtodo-patch.ts と同じ三値: undefined=触らない / null or ""=除去 /
-	 * 非空文字列=差し替え(ここで encodeText する)。
+	 * 非空文字列=差し替え(ここで encodeText する)。構造化された場所が食い違うときは一緒に外す。
 	 */
 	location?: string | null;
 	/**
@@ -113,7 +113,7 @@ export interface VEventPatchFields {
 	 * を除去(**LOCATION テキストは触らない** — title から書いた LOCATION と、ユーザーが別途 location
 	 * フィールドで上書きした LOCATION の区別がここでは付かないため、安全側に倒して「構造化データだけ
 	 * 消す」。LOCATION 表示テキストも消したいなら location:null を併用する契約。呼び出し側 zod
-	 * describe に明記する)/ StructuredLocationInput=設定(LOCATION も title で上書き。vevent-write.ts
+	 * describe に明記する)/ StructuredLocationInput=設定(LOCATION も「名前 + 住所」で上書き。vevent-write.ts
 	 * の VEventFields.structuredLocation と同じ author 規約)。
 	 */
 	structuredLocation?: StructuredLocationInput | null;
@@ -137,9 +137,9 @@ export function patchVEventFields(vevent: Component, fields: VEventPatchFields):
 	}
 	if (fields.location !== undefined) {
 		if (fields.location === null || fields.location === "") {
-			out = removeProperty(out, "LOCATION");
+			out = removeStructuredLocationProperty(removeProperty(out, "LOCATION"));
 		} else {
-			out = upsertProperty(out, "LOCATION", encodeText(fields.location));
+			out = replaceEventLocationText(out, fields.location);
 		}
 	}
 	if (fields.url !== undefined) {
@@ -186,16 +186,7 @@ export function patchVEventFields(vevent: Component, fields: VEventPatchFields):
 		if (fields.structuredLocation === null) {
 			out = removeStructuredLocationProperty(out);
 		} else if (structuredLocationHasGeo(fields.structuredLocation)) {
-			out = upsertProperty(out, "LOCATION", encodeText(fields.structuredLocation.title));
-			// 2026-07-24 実機確認済み(本採用): X-ADDRESS を外し X-APPLE-RADIUS を常に書くと、iOS
-			// カレンダーで地図ピン + タップ可能な場所 + Time to Leave が handle 無しで表示された。
-			// VTODO proximity(valarm-write.ts)はこのオプションを渡さないので無関係
-			// (structured-location-write.ts の定数コメント参照)。
-			out = upsertStructuredLocationProperty(
-				out,
-				fields.structuredLocation,
-				VEVENT_STRUCTURED_LOCATION_OPTIONS,
-			);
+			out = upsertEventLocation(out, fields.structuredLocation);
 		} else {
 			// #45 スライス B: geo 無しの設定 = degrade。LOCATION に title(+住所)を書き、既存の
 			// X-APPLE-STRUCTURED-LOCATION(古い座標)は除去する(新しい場所に座標が無いのに古い geo が

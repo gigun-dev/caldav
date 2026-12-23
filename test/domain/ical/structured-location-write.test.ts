@@ -5,7 +5,9 @@
 // と対で、①1プロパティ単位の encode↔decode 往復、②DESCRIPTION 合成/分解(compose↔split)の往復、
 // ③buildVEventCalendar 経由でのフル往復(実データ §1-b/§1-c の値を使う)を確認する。
 import { describe, expect, test } from "bun:test";
-import { parse } from "../../../src/domain/ical";
+import { readFileSync } from "node:fs";
+import { type Component, parse } from "../../../src/domain/ical";
+import { decodeText } from "../../../src/domain/ical/values";
 import { serialize } from "../../../src/domain/ical/serialize/serializer";
 import { ICalendarObject } from "../../../src/domain/ical/semantics";
 import { buildVEventCalendar } from "../../../src/domain/ical/semantics/vevent-write";
@@ -19,6 +21,7 @@ import {
 	buildStructuredLocationProperty,
 	composeDescriptionWithConference,
 	splitConferenceFromDescription,
+	type StructuredLocationInput,
 } from "../../../src/domain/ical/semantics/structured-location-write";
 
 const NOW = { utcRaw: "20260718T000000Z", unixSeconds: 1784419200 };
@@ -122,56 +125,69 @@ describe("composeDescriptionWithConference ↔ splitConferenceFromDescription(�
 	});
 });
 
-describe("buildVEventCalendar: structuredLocation の author 規約(LOCATION も title で上書き)", () => {
-	test("structuredLocation 指定時は LOCATION が title になり、X-APPLE-STRUCTURED-LOCATION が付く", () => {
-		const component = buildVEventCalendar({
-			uid: "ev-loc",
-			now: NOW,
-			summary: "岐阜大学で会議",
-			start: { type: "DATE", raw: "20260718" },
-			structuredLocation: { title: "岐阜大学", address: "岐阜県岐阜市柳戸1-1", lat: 35.463012, lon: 136.737202, radius: 100 },
-		});
-		const ics = serialize(component);
-		const reparsed = ICalendarObject.fromComponent(parse(ics));
-		expect(reparsed.validate()).toEqual([]);
-		const ev = reparsed.events()[0]!;
-		expect(ev.location).toBe("岐阜大学"); // encodeText 済み生値(エスケープ対象文字なし)。
-		const loc = readStructuredLocation(ev.raw);
-		// 2026-07-24 実機確認済み(本採用): VEVENT の X-APPLE-STRUCTURED-LOCATION は X-ADDRESS を
-		// 書かない(X-ADDRESS があると iOS カレンダーの地図が壊れる実機挙動を確認・ical-generator #236
-		// の報告と一致)。input に address: "岐阜県岐阜市柳戸1-1" を渡していても出力からは消える
-		// (地図表示を成立させるための必須トレードオフ)。radius は入力どおり 100。
-		expect(loc).toEqual({
-			title: "岐阜大学",
-			address: null,
-			geo: { lat: 35.463012, lon: 136.737202 },
+// iOS カレンダーは X-TITLE と X-ADDRESS から「名前 + 改行 + 住所」を組み立て、LOCATION と完全一致したときだけ
+// 座標を採用する(docs/modeling/06)。その規則をここに写し、サーバーが書く形が必ず満たすことを確かめる。
+function iosKeepsCoordinates(vevent: Component): boolean {
+	const prop = vevent.properties.find((p) => p.name === "X-APPLE-STRUCTURED-LOCATION");
+	const location = vevent.properties.find((p) => p.name === "LOCATION");
+	if (prop === undefined || location === undefined) return false;
+	const param = (name: string) =>
+		prop.parameters.find((p) => p.name === name)?.values[0]?.replace(/\\{1,2}n/g, "\n") ?? "";
+	const title = param("X-TITLE");
+	let address = param("X-ADDRESS");
+	if (address.startsWith(title)) address = address.slice(title.length).replace(/^[\s,、]+/, "");
+	return decodeText(location.value) === (address === "" ? title : `${title}\n${address}`);
+}
+
+describe("VEVENT の場所: iOS が座標を採用する形で書く", () => {
+	const build = (structuredLocation: StructuredLocationInput): Component => {
+		const ics = serialize(
+			buildVEventCalendar({ uid: "ev-loc", now: NOW, summary: "x", start: { type: "DATE", raw: "20260718" }, structuredLocation }),
+		);
+		const parsed = ICalendarObject.fromComponent(parse(ics));
+		expect(parsed.validate()).toEqual([]);
+		return parsed.events()[0]!.raw;
+	};
+	const at = { lat: 35.4651333, lon: 136.7372096 };
+
+	test.each([
+		["名前だけ", { title: "岐阜大学" }, "岐阜大学", null],
+		["名前と住所", { title: "岐阜大学", address: "岐阜市柳戸1-1" }, "岐阜大学\n岐阜市柳戸1-1", "岐阜市柳戸1-1"],
+		["複数行の住所", { title: "岐阜大学", address: "501-1112\r\n柳戸1-1" }, "岐阜大学\n501-1112\n柳戸1-1", "501-1112\n柳戸1-1"],
+		["区切り文字を含む", { title: "Cafe, A; B: C", address: "1 Main St, NY" }, "Cafe, A; B: C\n1 Main St, NY", "1 Main St, NY"],
+		["DQUOTE は書けないので除く", { title: '店 "折立"' }, "店 折立", null],
+		["改行と読まれるバックスラッシュは全角", { title: "C:\\new", address: "a\\" }, "C:＼new\na＼", "a＼"],
+		["住所が名前で始まるなら名前だけ", { title: "東京", address: "東京都千代田区" }, "東京", null],
+	])("%s", (_name, input, text, address) => {
+		const vevent = build({ ...input, ...at });
+		expect(decodeText(vevent.properties.find((p) => p.name === "LOCATION")!.value)).toBe(text);
+		expect(readStructuredLocation(vevent)).toEqual({
+			title: text.split("\n")[0]!,
+			address,
+			geo: at,
 			radiusMeters: 100,
 		});
+		expect(iosKeepsCoordinates(vevent)).toBe(true);
 	});
 
-	test("2026-07-24 実機確認済み: X-APPLE-STRUCTURED-LOCATION が X-ADDRESS 無し・X-APPLE-RADIUS=100 のバイト列になる(iOS カレンダーで地図表示 PASS)", () => {
-		// 実機(iOS カレンダー)で handle 無しでも地図が出た最小形式: X-TITLE + geo: + X-APPLE-RADIUS
-		// のみ・X-ADDRESS 無し(ical-generator #236 の報告と一致)。
-		const component = buildVEventCalendar({
-			uid: "ev-loc-236",
-			now: NOW,
-			summary: "岐阜大学で会議",
-			start: { type: "DATE", raw: "20260718" },
-			structuredLocation: { title: "岐阜大学", address: "岐阜県岐阜市柳戸1-1", lat: 35.4651333, lon: 136.7372096 },
-		});
-		const ics = serialize(component);
-		const line = ics
-			.split(/\r\n/)
-			.reduce((acc: string[], l) => {
-				// unfold(継続行の先頭スペースを連結)してから検索する — serializer が長い行を折り返すため。
-				if (l.startsWith(" ") && acc.length > 0) acc[acc.length - 1] += l.slice(1);
-				else acc.push(l);
-				return acc;
-			}, [])
-			.find((l) => l.startsWith("X-APPLE-STRUCTURED-LOCATION"));
-		expect(line).toBe(
-			"X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE=岐阜大学;X-APPLE-RADIUS=100:geo:35.4651333,136.7372096",
-		);
+	test("iOS が書いた複数行の住所を、改行として読む", () => {
+		const ics = readFileSync(`${import.meta.dir}/fixtures/real-ios/japanese-long-event.ics`, "utf8");
+		const vevent = ICalendarObject.fromComponent(parse(ics)).events()[0]!.raw;
+		expect(readStructuredLocation(vevent)!.address).toBe("501-1112\n岐阜県 岐阜市\n柳戸1-1\n日本");
+		expect(iosKeepsCoordinates(vevent)).toBe(true);
+	});
+
+	test("LOCATION の文字だけを変えたら、前の場所の座標を残さない", () => {
+		const before = build({ title: "岐阜大学", address: "岐阜市柳戸1-1", ...at });
+		const after = patchVEventFields(before, { location: "名古屋駅" });
+		expect(readStructuredLocation(after)).toBeNull();
+		expect(after.properties.find((p) => p.name === "LOCATION")!.value).toBe("名古屋駅");
+		expect(readStructuredLocation(patchVEventFields(before, { location: null }))).toBeNull();
+	});
+
+	test.each(["岐阜大学", "岐阜大学\n岐阜市柳戸1-1"])("同じ場所(%j)を書き直しただけなら、住所と座標を保つ", (location) => {
+		const before = build({ title: "岐阜大学", address: "岐阜市柳戸1-1", ...at });
+		expect(patchVEventFields(before, { location })).toEqual(before);
 	});
 
 	test("location と structuredLocation を両方渡すと structuredLocation.title が LOCATION を上書きする(後勝ち規約)", () => {

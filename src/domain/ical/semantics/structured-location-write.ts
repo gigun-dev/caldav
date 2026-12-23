@@ -11,9 +11,7 @@
 //
 // 【author 規約(設計 05 §1-b・§1-c)を実装する2つの関数】
 // - buildStructuredLocationProperty: X-APPLE-STRUCTURED-LOCATION プロパティを1つ組み立てる。
-//   LOCATION(表示テキスト)は呼び出し側(vevent-write.ts/vevent-patch.ts)が title から別途 upsert
-//   する(このファイルは1プロパティの組み立てに閉じる — read 側 structuredLocationFromProperty が
-//   1プロパティの分解に閉じているのと対称)。
+//   VEVENT では LOCATION と必ず組で書く(buildEventLocation / upsertEventLocation)。
 // - splitConferenceFromDescription / composeDescriptionWithConference: 会議は独立プロパティを
 //   持たず DESCRIPTION に畳み込まれる(設計 05 §1-c)ため、「notes 本文」と「会議ブロック」を
 //   合成・分解する対の関数が要る。update-event.ts が「notes だけ変える」「conference だけ変える」を
@@ -29,11 +27,13 @@
 
 import type { Component, Parameter, Property } from "../structure/types";
 import { encodeText } from "../values/text-value";
-import { VIDEO_CALL_BLOCK_RE, HTTP_URL_RE } from "./structured-location";
+import { upsertProperty } from "../structure/edit";
+import { firstProp } from "./helpers";
+import { VIDEO_CALL_BLOCK_RE, HTTP_URL_RE, readStructuredLocation } from "./structured-location";
 
 /**
  * structuredLocation 入力(C8・create/update-event の shape から渡される)。
- * title は必須(LOCATION 表示テキストの本体になるため)。
+ * title は必須(LOCATION の 1 行目になるため)。
  *
  * 【#45 スライス B: lat/lon を optional に緩和した(geo 無し = 住所のみ受理)】
  * 以前は lat/lon が必須だった(geo の無い structured location は意味を成さない、という判断)。
@@ -86,52 +86,59 @@ export function structuredLocationDegradeText(loc: StructuredLocationInput): str
 const VALUE_URI_PARAM: Parameter = { name: "VALUE", values: ["URI"] };
 
 /**
- * 【2026-07-24 実機確認済み・本採用】VEVENT の地図表示を成立させる build 時オプション(VTODO
- * proximity 経路は一切渡さないのでデフォルト値のまま=既存挙動を完全維持する。呼び出し元は
- * buildProximityStructuredLocationProperty(valarm-write.ts)——ここはオプション無しで呼ぶ契約を守ること)。
- * 実機(iOS カレンダー)で「サーバー発 VEVENT が X-APPLE-MAPKIT-HANDLE 無しでも地図ピン + タップ可能な
- * 場所 + 出発時刻(Time to Leave)を表示する」ことを確認できた条件がこの2つ:
- * - omitAddress: true で X-ADDRESS パラメータを一切付けない。X-ADDRESS が付いていると地図が壊れる
- *   (ical-generator issue #236 の報告と一致する実機挙動)。住所情報は ICS 上から失われるが、地図表示を
- *   成立させるための必須トレードオフとして受け入れる(将来住所を運びたくなったら、この
- *   BuildStructuredLocationPropertyOptions の omitAddress を条件付きで false にする設計余地はある)。
- * - defaultRadiusMeters: loc.radius が未指定のときに補完する既定半径。X-APPLE-RADIUS を持たないと
- *   (X-ADDRESS 除去後の)地図が出ない実機挙動を確認したため、VEVENT 側は radius 未指定でも既定値
- *   (呼び出し元が 100 を渡す)を必ず書く。
- * 【X-APPLE-MAPKIT-HANDLE は不要と実証】この不透明バイナリ blob は非公開フォーマットで捏造不可能
- * (デコード調査でも不透明 place ID を含むだけと判明)だが、そもそも地図表示の成立に必須ではなかった
- * ——handle 無しでも上記2条件だけで地図ピン/タップ可能場所/Time to Leave がすべて出た。
+ * VEVENT の場所を、iOS カレンダーが座標を採用する形で組み立てる(LOCATION の生テキストとプロパティの組)。
+ *
+ * 【iOS の規則】受信時に X-TITLE と X-ADDRESS から「名前 + 改行 + 住所」を組み立て、LOCATION と**完全一致**
+ * したときだけ座標を採用する。違えば座標・半径・住所を捨て、LOCATION の文字だけを残す(docs/modeling/06)。
+ * だから LOCATION とプロパティは必ずここで同時に作り、別々に決めない。
+ *
+ * 2026-07-24 には「X-ADDRESS があると地図が壊れる」と結論し住所を捨てていたが、原因は住所そのものではなく
+ * LOCATION が名前だけで一致しなかったこと。X-APPLE-RADIUS も必須ではないが、iOS の既定と同じ 100 を書き続ける。
+ *
+ * 【住所を付けない場合】住所が名前で始まると、iOS は重なりを独自の規則で削ってから比べる
+ * (「東京」+「東京都千代田区」→「東京⏎都千代田区」)。まねると表示が崩れるので、名前だけにする。
  */
-export interface BuildStructuredLocationPropertyOptions {
-	omitAddress?: boolean;
-	defaultRadiusMeters?: number;
+export function buildEventLocation(loc: StructuredLocationInput): { locationText: string; property: Property } {
+	const title = paramSafe(loc.title);
+	const address = loc.address !== undefined ? paramSafe(loc.address) : "";
+	const usesAddress = address !== "" && !address.startsWith(title);
+	return {
+		locationText: usesAddress ? `${title}\n${address}` : title,
+		property: buildStructuredLocationProperty({
+			...loc,
+			title,
+			address: usesAddress ? address : undefined,
+			radius: loc.radius ?? DEFAULT_RADIUS_METERS,
+		}),
+	};
+}
+
+const DEFAULT_RADIUS_METERS = 100;
+
+/**
+ * パラメータ値で表せない文字を、LOCATION と揃えたまま書ける形に直す。DQUOTE は除く(iOS も同じく除く)。
+ * `\n` `\,` の並びや末尾の `\` は iOS が別の文字として読む(末尾は行ごと読めなくなる)ので全角にする。
+ */
+function paramSafe(text: string): string {
+	return text.replace(/"/g, "").replace(/\r\n?/g, "\n").replace(/\\(?=[nN,;\\\n]|$)/g, "＼");
 }
 
 /**
- * VEVENT 専用オプション(2026-07-24 実機確認済み・単一情報源)。vevent-write.ts / vevent-patch.ts の
- * 両方の upsert 呼び出しがこの同じ定数を渡すことで「X-ADDRESS 無し・X-APPLE-RADIUS=100 既定」を統一する
- * (2箇所にマジックナンバー 100 を重複させない)。
+ * X-TITLE / X-ADDRESS の値にする。パラメータ値に TEXT のエスケープは適用されないので encodeText は使わない。
+ * 使うと iOS が `\,` をバックスラッシュごと表示し、LOCATION とも一致しなくなって座標が捨てられる。
+ * 改行だけは iOS と同じ `\\n` で書く。COMMA などを含む値の DQUOTE 囲みは serializer が行う。
  */
-export const VEVENT_STRUCTURED_LOCATION_OPTIONS: BuildStructuredLocationPropertyOptions = {
-	omitAddress: true,
-	defaultRadiusMeters: 100,
-};
+function encodeParamText(text: string): string {
+	return paramSafe(text).replace(/\n/g, "\\\\n");
+}
 
 /**
  * StructuredLocationInput → X-APPLE-STRUCTURED-LOCATION プロパティ(設計 05 §1-b の author 規約)。
- * 値は `geo:lat,lon`(read 側 parseGeoUri の逆)。X-TITLE/X-ADDRESS は TEXT なので encodeText して
- * パラメータ値に入れる(シリアライズ時に COMMA/SEMICOLON/COLON を含めば serializer が自動で
- * DQUOTE 化する — structure/edit.ts の upsertProperty コメント・serialize/*.ts 参照。ここでは
- * decodeText の逆である encodeText だけ担い、QUOTED 判定はしない)。
- * X-APPLE-RADIUS は数値をそのまま文字列化(read 側 parseRadiusMeters の逆)。
- *
- * options は2026-07-24 実機確認済みの VEVENT 地図表示オプション(上記コメント参照)。省略時は完全に
- * 元の挙動(X-ADDRESS 付与・radius は指定時のみ)なので、VTODO proximity 経路(valarm-write.ts)は
- * options を渡さず今まで通り動く——バイト忠実テストが green のまま保たれるのはこの後方互換のおかげ。
+ * VEVENT では LOCATION と揃える必要があるので buildEventLocation を使う。直接呼ぶのは、LOCATION と
+ * 比べられない VTODO の位置通知(valarm-write.ts)だけ。
  */
 export function buildStructuredLocationProperty(
 	loc: StructuredLocationInput,
-	options?: BuildStructuredLocationPropertyOptions,
 ): Property {
 	// #45 スライス B: geo 無しでここに来るのは呼び出し側のバグ(write 側は structuredLocationHasGeo で
 	// 分岐して geo 有りのときだけ呼ぶ契約)。value 本体の geo:lat,lon URI を作れないので防御的に throw する
@@ -140,39 +147,34 @@ export function buildStructuredLocationProperty(
 	if (!structuredLocationHasGeo(loc)) {
 		throw new Error("buildStructuredLocationProperty: lat/lon required (geo-less input must degrade to LOCATION)");
 	}
-	const parameters: Parameter[] = [VALUE_URI_PARAM, { name: "X-TITLE", values: [encodeText(loc.title)] }];
-	if (!options?.omitAddress && loc.address !== undefined && loc.address !== "") {
-		parameters.push({ name: "X-ADDRESS", values: [encodeText(loc.address)] });
+	const parameters: Parameter[] = [VALUE_URI_PARAM, { name: "X-TITLE", values: [encodeParamText(loc.title)] }];
+	if (loc.address !== undefined && loc.address !== "") {
+		parameters.push({ name: "X-ADDRESS", values: [encodeParamText(loc.address)] });
 	}
-	// 2026-07-24 実機確認済み: options.defaultRadiusMeters があれば loc.radius 未指定時の既定値として使う
-	// (実機で「効いた」形式は X-APPLE-RADIUS を常に持つため。VTODO 側は options 無し=従来どおり
-	// loc.radius 未指定なら X-APPLE-RADIUS 自体を書かない)。
-	const radius = loc.radius ?? options?.defaultRadiusMeters;
-	if (radius !== undefined) {
-		parameters.push({ name: "X-APPLE-RADIUS", values: [String(radius)] });
+	if (loc.radius !== undefined) {
+		parameters.push({ name: "X-APPLE-RADIUS", values: [String(loc.radius)] });
 	}
 	return { name: "X-APPLE-STRUCTURED-LOCATION", parameters, value: `geo:${loc.lat},${loc.lon}` };
 }
 
+/** VEVENT の LOCATION と X-APPLE-STRUCTURED-LOCATION を組で書く(既存の値は置き換える)。 */
+export function upsertEventLocation(component: Component, loc: StructuredLocationInput): Component {
+	const { locationText, property } = buildEventLocation(loc);
+	const out = upsertProperty(component, "LOCATION", encodeText(locationText));
+	const index = out.properties.findIndex((p) => p.name === property.name);
+	const properties = index === -1 ? [...out.properties, property] : out.properties.map((p, i) => (i === index ? property : p));
+	return { ...out, properties };
+}
+
 /**
- * X-APPLE-STRUCTURED-LOCATION プロパティを Component から upsert する(VEVENT/VTODO 共有可能な
- * 汎用ヘルパー。vevent-write.ts/vevent-patch.ts がこれを呼ぶ。同名プロパティは単一出現前提
- * — structure/edit.ts upsertProperty と同じ制約)。
- * options は buildStructuredLocationProperty へそのまま透過する(2026-07-24 実機確認済みオプション。
- * VEVENT 呼び出し元だけが渡す想定 — VTODO proximity は upsertStructuredLocationProperty を使わず
- * buildProximityStructuredLocationProperty 経由で buildStructuredLocationProperty を直接呼ぶので、
- * ここに options を足しても proximity 経路には無関係)。
+ * LOCATION の文字だけを変えたとき、食い違う X-APPLE-STRUCTURED-LOCATION を外す。残しても iOS は座標を
+ * 使わず、サーバーだけが前の場所を返し続けるため。名前か今の LOCATION と同じ文字なら同じ場所とみなし、変えない。
  */
-export function upsertStructuredLocationProperty(
-	component: Component,
-	loc: StructuredLocationInput,
-	options?: BuildStructuredLocationPropertyOptions,
-): Component {
-	const prop = buildStructuredLocationProperty(loc, options);
-	const index = component.properties.findIndex((p) => p.name === "X-APPLE-STRUCTURED-LOCATION");
-	const properties =
-		index === -1 ? [...component.properties, prop] : component.properties.map((p, i) => (i === index ? prop : p));
-	return { ...component, properties };
+export function replaceEventLocationText(component: Component, text: string): Component {
+	const encoded = encodeText(text);
+	if (readStructuredLocation(component)?.title === text) return component;
+	if (firstProp(component, "LOCATION")?.value === encoded) return component;
+	return removeStructuredLocationProperty(upsertProperty(component, "LOCATION", encoded));
 }
 
 /** X-APPLE-STRUCTURED-LOCATION プロパティを取り除く(構造化場所の除去。update-event の null patch 用)。 */
