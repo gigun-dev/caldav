@@ -8,7 +8,7 @@
 過去の作業経緯は Git 履歴を参照する。
 
 SessionStart の設定とスクリプトは撤去済み。`.codex/config.toml` の Proxyman / Xcode MCP 設定は維持する。
-`.githooks/pre-push` は main push 前の `make check` のために維持する。
+push 前の git hook は置かない。検査は CI と、配備の先頭の `bun run check` で行う。
 
 Claude の個人権限設定・memory・session JSONL は共有しない。
 移行対応は [harness-migration.md](../docs/harness-migration.md) を参照する。

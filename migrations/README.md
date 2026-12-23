@@ -54,10 +54,11 @@ Workers Builds の **deploy command** を `bun run deploy` に設定する(既�
 `npx wrangler deploy` から変更)。`package.json` の `deploy` script は以下の通り:
 
 ```json
-"deploy": "wrangler d1 migrations apply caldav-production --remote && wrangler deploy --minify"
+"deploy": "bun run check && wrangler d1 migrations apply caldav-production --remote && wrangler deploy --minify"
 ```
 
-- `wrangler d1 migrations apply --remote` を **先に** 実行する。前方互換規律を守っている限り
+- `bun run check` が失敗したら、マイグレーションも deploy も行わない。
+- `wrangler d1 migrations apply --remote` を deploy より **先に** 実行する。前方互換規律を守っている限り
   「新カラムがあるがコードがまだ参照しない」状態は無害なので、migrate 先行で安全側に倒す。
 - `--remote` は CI/非対話環境を自動検知してプロンプトを自動スキップし、適用前に自動バックアップを
   取得する(`--yes` は不要)。

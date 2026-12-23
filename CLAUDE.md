@@ -32,8 +32,8 @@ ical パースの API 安定 or 他プロジェクトでの実需(2026-07-08 決
 - Runtime: Cloudflare Workers / Framework: Hono / TypeScript strict / PM: Bun / DB: Cloudflare D1
 - 認証: 現状は単一ユーザー Basic(secrets 直)。M2 で App Password 化(docs/modeling/07)。
   ドメイン/アプリケーション層は認証方式に依存させない。
-- 検証: `make check`(CI と同一の 層境界 → tsc → bun test)。main への push は
-  `.githooks/pre-push` が `make check` で守る(`make hooks` で配線)。
+- 検証: `make check`(CI と同一の 層境界 → tsc → bun test)。本番は
+  `bun run deploy` の先頭の `bun run check` が守り、失敗すれば配備しない。push 前のフックは置かない。
 - ローカル開発: `make dev` ほか(Makefile 参照)。iOS 実機は
   cloudflared named tunnel → 書き換え proxy(:8080)→ wrangler dev(:8787)。
 - 本番: Workers Builds が main push で自動 deploy。iOS の正式入口は Cloud Run 書き換え
