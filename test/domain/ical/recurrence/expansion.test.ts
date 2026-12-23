@@ -8,6 +8,7 @@
 // =============================================================================
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { parse } from "../../../../src/domain/ical";
 import { ICalendarObject } from "../../../../src/domain/ical/semantics";
 import { expandRecurrenceSet } from "../../../../src/domain/ical/recurrence";
@@ -376,5 +377,49 @@ describe("I9: DATE dtstart + BYHOUR が無視される", () => {
 		expect(occurrences).toHaveLength(2);
 		expect(occurrences[0]!.startMillis).toBe(Date.UTC(2026, 2, 1, 0, 0, 0));
 		expect(occurrences[1]!.startMillis).toBe(Date.UTC(2026, 2, 2, 0, 0, 0));
+	});
+});
+
+// iOS 27.3 Simulator が実際に送った形(fixtures/real-ios/README.md)。1回だけを終日に変えると RECURRENCE-ID は
+// UTC の時刻が Z なしで来る。floatingTimeZone で読むと元の回と一致せず、元の回が残って二重になっていた。
+describe("iOS が送る「1回だけ種類を変えた」繰り返し", () => {
+	const expand = (name: string, floatingTimeZone: string) => {
+		const events = loadEvents(readFileSync(`${import.meta.dir}/../fixtures/real-ios/${name}`, "utf8"));
+		const { occurrences } = expandRecurrenceSet(
+			iterator,
+			{
+				master: events.find((e) => e.recurrenceId === undefined)!,
+				overrides: events.filter((e) => e.recurrenceId !== undefined),
+				range: HUGE_RANGE,
+			},
+			{ zoneOf: idZone, maxOccurrences: 1000, floatingTimeZone },
+		);
+		return occurrences.map((o) => [new Date(o.startMillis).toISOString(), (o.endMillis - o.startMillis) / 60_000, o.source]);
+	};
+
+	test("東京の時刻付き → 1回を終日・1回を 0 分", () => {
+		expect(expand("override-timed-to-allday-and-zero.ics", "Asia/Tokyo")).toEqual([
+			["2027-01-12T01:00:00.000Z", 60, "master"],
+			["2027-01-12T15:00:00.000Z", 2 * 24 * 60, "override"], // 元は 14 日 10:00 の回
+			["2027-01-13T06:00:00.000Z", 0, "override"], // 元は 13 日 10:00 の回
+			["2027-01-16T01:00:00.000Z", 60, "master"], // 15 日は EXDATE
+			["2027-01-17T01:00:00.000Z", 60, "master"],
+		]);
+	});
+
+	test("ニューヨークの時刻付き → 1回を終日(どの地域で見ても元の回が残らない)", () => {
+		for (const zone of ["UTC", "Asia/Tokyo", "America/New_York"]) {
+			const occurrences = expand("override-newyork-to-allday.ics", zone);
+			expect(occurrences.map((o) => o[2]).sort()).toEqual(["master", "master", "override"]);
+			expect(occurrences.map((o) => o[0])).not.toContain("2027-06-22T01:00:00.000Z");
+		}
+	});
+
+	test("終日 → 1回を時刻付き", () => {
+		expect(expand("override-allday-to-timed.ics", "Asia/Tokyo")).toEqual([
+			["2027-05-31T15:00:00.000Z", 24 * 60, "master"],
+			["2027-06-02T15:00:00.000Z", 60, "override"],
+			["2027-06-02T15:00:00.000Z", 24 * 60, "master"],
+		]);
 	});
 });

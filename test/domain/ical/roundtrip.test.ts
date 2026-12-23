@@ -139,6 +139,12 @@ const CANONICAL_REAL_IOS = [
 	"attendee-invite-event.ics", // ⑦ ATTENDEE/ORGANIZER 無し(B9)
 	"vtodo-date-only.ics", // ⑩ DUE 無しの最小 VTODO
 	"vtodo-completed.ics", // ⑫ STATUS:COMPLETED + COMPLETED + PERCENT-COMPLETE:100
+	// 以下は iOS 27.3 Simulator(2026-12-24)。以前 403 で拒否していた形。
+	"zero-length-event.ics",
+	"cross-timezone-event.ics",
+	"override-timed-to-allday-and-zero.ics",
+	"override-newyork-to-allday.ics",
+	"override-allday-to-timed.ics",
 ] as const;
 
 const FOLDED_REAL_IOS = [

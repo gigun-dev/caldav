@@ -91,13 +91,8 @@ export function isCalDateTime(v: CalDate | CalDateTime): v is CalDateTime {
  *   - 一方が DATE で他方が DATE-TIME → 不一致
  *   - 両方 DATE-TIME → kind(floating/utc/zoned)も一致し、zoned なら tzid も一致
  *
- * 【現在未使用。形態完全一致の検証が必要になったら使う。】
- * 2026-07-09 原文再照合: 唯一の呼び出し元だった VEvent の RECURRENCE-ID 検証は、§3.8.4.4 の
- * 明示 MUST が「値型一致 + floating iff floating」の2点のみと判明したため、この完全一致判定を
- * やめて緩めた(vevent.ts の該当箇所参照)。utc⇔utc / zoned+tzid の完全一致まで縛る MUST は
- * RFC 上どこにも無いので、この関数は一旦どこからも呼ばれない。定義は消さず残す — 将来
- * 「値だけでなく形態も完全一致していること」を要求する検証(例: 厳格モードの往復照合)が
- * 出てきたときに再利用できるため。冗長を理由に消さない(CLAUDE.md コメント方針)。
+ * 使いどころは compareDateValue の前段(DTEND と DTSTART の逆転検査)。形態の完全一致を求める MUST は
+ * RFC のどこにも無いので、「違えば違反」という検証には使わないこと。
  */
 export function sameDateForm(a: CalDate | CalDateTime, b: CalDate | CalDateTime): boolean {
 	const aDt = isCalDateTime(a);
@@ -137,9 +132,9 @@ export function isChronologicallyComparable(a: CalDate | CalDateTime, b: CalDate
  *
  * 【この比較の限界を明記】floating/zoned は本来 VTIMEZONE 抜きに絶対時刻へ解決できず、
  * 異なる TZID 間の大小は well-defined ではない(cal-date-time.ts 冒頭の設計決定)。
- * だが DTSTART と DTEND は I6 により値型・形態が一致している前提なので、
- * 「同一形態どうしのフィールド辞書式比較」で DTEND>DTSTART は正しく判定できる。
- * 形態が食い違うケースは先に I6 違反として報告されるので、ここでの比較の甘さは実害にならない。
+ * 「同一形態どうしのフィールド辞書式比較」としてだけ正しいので、呼び出し側が先に
+ * sameDateForm / isChronologicallyComparable で確かめること。DTSTART と DTEND の TZID は
+ * 異なりうる(以前「一致している前提」として比べ、時間帯をまたぐ予定を逆転と誤認していた)。
  */
 export function compareDateValue(a: CalDate | CalDateTime, b: CalDate | CalDateTime): number {
 	const fa = fields(a);

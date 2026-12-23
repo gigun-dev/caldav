@@ -5,9 +5,12 @@
 // 既存フィールド(start/end/recurrence/alarms 等)は event-usecases.test.ts でカバー済みなので、
 // ここでは C1 の additive フィールドの振る舞い(値あり/なし・source 出し分け・生 url 温存)に絞る。
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { parse } from "../../src/domain/ical";
+import { expandRecurrenceSet } from "../../src/domain/ical/recurrence";
 import { ICalendarObject } from "../../src/domain/ical/semantics";
-import { eventFromVEvent } from "../../src/application/usecases/event-dto";
+import { eventFromOccurrence, eventFromVEvent } from "../../src/application/usecases/event-dto";
+import { TEST_RECURRENCE_ITERATOR } from "./fakes";
 
 // VCALENDAR 1枚 + VEVENT 1個のミニマル ICS を組む。
 function veventIcs(lines: string[]): string {
@@ -74,5 +77,39 @@ describe("eventFromVEvent: conference(設計 05 §1-c)", () => {
 	test("URL も会議ブロックも無い → conference null", () => {
 		const ics = veventIcs(["UID:e-plain", "DTSTAMP:20260717T000000Z", "DTSTART:20260718T010000Z", "SUMMARY:ただの予定"]);
 		expect(eventFromVEvent(firstEvent(ics), (t) => t, "UTC").conference).toBeNull();
+	});
+});
+
+describe("eventFromOccurrence: 1回だけ終日/時刻付きに変えた繰り返し(iOS 実データ)", () => {
+	const days = (name: string) => {
+		const events = ICalendarObject.fromComponent(
+			parse(readFileSync(`${import.meta.dir}/../domain/ical/fixtures/real-ios/${name}`, "utf8")),
+		).events();
+		const { occurrences } = expandRecurrenceSet(
+			TEST_RECURRENCE_ITERATOR,
+			{
+				master: events.find((e) => e.recurrenceId === undefined)!,
+				overrides: events.filter((e) => e.recurrenceId !== undefined),
+				range: { startMillis: Date.UTC(2027, 0, 1), endMillis: Date.UTC(2028, 0, 1) },
+			},
+			{ zoneOf: (t) => t, maxOccurrences: 100, floatingTimeZone: "Asia/Tokyo" },
+		);
+		return occurrences.map((o) => eventFromOccurrence("u", o, (t) => t, "Asia/Tokyo")).map((e) => [e.start, e.isAllDay]);
+	};
+
+	test("時刻付き → 終日の回だけ isAllDay で、日付だけを返す", () => {
+		expect(days("override-timed-to-allday-and-zero.ics").slice(0, 3)).toEqual([
+			["2027-01-12T10:00:00+09:00", false],
+			["2027-01-13", true],
+			["2027-01-13T15:00:00+09:00", false],
+		]);
+	});
+
+	test("終日 → 時刻付きの回だけ isAllDay ではない", () => {
+		expect(days("override-allday-to-timed.ics")).toEqual([
+			["2027-06-01", true],
+			["2027-06-03T00:00:00+09:00", false],
+			["2027-06-03", true],
+		]);
 	});
 });

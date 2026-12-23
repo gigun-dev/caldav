@@ -34,6 +34,7 @@ import type { VJournal } from "../semantics/vjournal";
 import type { RecurrenceIterator } from "./iterator-port";
 import {
 	instantOfDateValue,
+	recurrenceIdInstant,
 	wallFieldsOf,
 	reconstructCalDateTime,
 	untilEpochOf,
@@ -99,7 +100,7 @@ export function vjournalOverlapsRange(
 	for (const ov of overrides) {
 		const rid = ov.recurrenceId;
 		if (rid === undefined) continue; // RECURRENCE-ID 無しの override は契約違反。黙って読み飛ばす(expansion.ts と同じ方針)。
-		overrideByEpoch.set(instantOfDateValue(rid, instantOpts), ov);
+		overrideByEpoch.set(recurrenceIdInstant(rid, dtstart, instantOpts), ov);
 	}
 
 	// --- RRULE 反復列挙(expansion.ts と同じ UNTIL/上限規約) ---------------------------------
