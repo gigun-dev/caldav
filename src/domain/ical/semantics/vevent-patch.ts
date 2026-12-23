@@ -135,6 +135,10 @@ export function patchVEventFields(vevent: Component, fields: VEventPatchFields):
 	if (fields.description !== undefined) {
 		out = upsertProperty(out, "DESCRIPTION", encodeText(fields.description));
 	}
+	// location より先に外す。後だと、名前と同じ location が「同じ場所の書き直し」とみなされ、古い住所が文字に残る。
+	if (fields.structuredLocation === null) {
+		out = removeStructuredLocationProperty(out);
+	}
 	if (fields.location !== undefined) {
 		if (fields.location === null || fields.location === "") {
 			out = removeStructuredLocationProperty(removeProperty(out, "LOCATION"));
@@ -182,10 +186,8 @@ export function patchVEventFields(vevent: Component, fields: VEventPatchFields):
 	if (fields.alarms !== undefined) {
 		out = applyAlarmsPatch(out, fields.alarms);
 	}
-	if (fields.structuredLocation !== undefined) {
-		if (fields.structuredLocation === null) {
-			out = removeStructuredLocationProperty(out);
-		} else if (structuredLocationHasGeo(fields.structuredLocation)) {
+	if (fields.structuredLocation !== undefined && fields.structuredLocation !== null) {
+		if (structuredLocationHasGeo(fields.structuredLocation)) {
 			out = upsertEventLocation(out, fields.structuredLocation);
 		} else {
 			// #45 スライス B: geo 無しの設定 = degrade。LOCATION に title(+住所)を書き、既存の

@@ -170,6 +170,13 @@ describe("VEVENT の場所: iOS が座標を採用する形で書く", () => {
 		expect(iosKeepsCoordinates(vevent)).toBe(true);
 	});
 
+	test("座標を外しながら LOCATION を名前だけにすると、住所も残らない", () => {
+		const before = build({ title: "岐阜大学", address: "岐阜市柳戸1-1", ...at });
+		const after = patchVEventFields(before, { location: "岐阜大学", structuredLocation: null });
+		expect(after.properties.find((p) => p.name === "LOCATION")!.value).toBe("岐阜大学");
+		expect(readStructuredLocation(after)).toBeNull();
+	});
+
 	test("iOS が書いた複数行の住所を、改行として読む", () => {
 		const ics = readFileSync(`${import.meta.dir}/fixtures/real-ios/japanese-long-event.ics`, "utf8");
 		const vevent = ICalendarObject.fromComponent(parse(ics)).events()[0]!.raw;
