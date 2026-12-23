@@ -24,15 +24,13 @@
 // =============================================================================
 
 import type { Component, Property } from "../structure/types";
-import { decodeText } from "../values";
 import { firstProp, paramFirst, subComponents } from "./helpers";
 
 /**
  * 構造化された場所(設計 05 §2「場所」スロット)。X-APPLE-STRUCTURED-LOCATION から派生する。
  *
- * - title  : X-TITLE パラメータ(表示名。例「岐阜大学」「福登の自宅」)。decodeText 済み。無ければ null。
- * - address: X-ADDRESS パラメータ(住所。Apple は複数行を "\n" リテラルで畳んで入れてくる)。
- *   decodeText 済み(バックスラッシュエスケープ解除 → 実際の改行に戻る)。無ければ null。
+ * - title  : X-TITLE パラメータ(表示名。例「岐阜大学」「福登の自宅」)。decodeParamText 済み。無ければ null。
+ * - address: X-ADDRESS パラメータ(住所。複数行は実際の改行に戻す)。無ければ null。
  * - geo    : プロパティ値の `geo:lat,lon` URI(RFC 5870)から取った座標。パース不能・無しは null。
  * - radiusMeters: X-APPLE-RADIUS パラメータ(ジオフェンス半径・メートル)。数値化不能・無しは null。
  *
@@ -93,14 +91,9 @@ export interface Conference {
  * よってここでは paramFirst でそのまま読めば、非 QUOTED(`\n` 区切り)/QUOTED 両方に耐える。
  */
 export function structuredLocationFromProperty(p: Property): StructuredLocation {
-	// X-TITLE / X-ADDRESS はいずれも人間可読テキスト。Apple は住所を "501-1112\n岐阜県..." のように
-	// バックスラッシュエスケープ("\n")で複数行を1パラメータに畳むので、TEXT の decode を通して
-	// 実際の改行に戻す(§3.3.11 の decodeText。未知エスケープは寛容にそのまま = 壊れ耐性)。
-	// パラメータ値の caret-encoding(RFC 6868)は iOS 実データで観測されないため対象外
-	// (観測されたら追加する。今は Apple が使う "\n" 流儀だけ解く — 過剰実装しない)。
 	return {
-		title: decodeMaybe(paramFirst(p, "X-TITLE")),
-		address: decodeMaybe(paramFirst(p, "X-ADDRESS")),
+		title: decodeParamText(paramFirst(p, "X-TITLE")),
+		address: decodeParamText(paramFirst(p, "X-ADDRESS")),
 		geo: parseGeoUri(p.value),
 		radiusMeters: parseRadiusMeters(paramFirst(p, "X-APPLE-RADIUS")),
 	};
@@ -224,9 +217,14 @@ function emptyStructuredLocation(): StructuredLocation {
 	return { title: null, address: null, geo: null, radiusMeters: null };
 }
 
-/** パラメータ値を decodeText する(undefined はそのまま null に落とす)。 */
-function decodeMaybe(raw: string | undefined): string | null {
-	return raw !== undefined ? decodeText(raw) : null;
+/**
+ * X-TITLE / X-ADDRESS の値を読む。パラメータ値には TEXT のエスケープ(§3.3.11)が適用されないので
+ * decodeText は使えない。iOS は改行を `\\n`(バックスラッシュ 2 つ + n)で書き、1 つの `\n` も改行として読む
+ * (実測: docs/modeling/06)。`\,` `\;` `\\` は、本作が以前 encodeText で書いたデータのために戻す。
+ */
+function decodeParamText(raw: string | undefined): string | null {
+	if (raw === undefined) return null;
+	return raw.replace(/\\{1,2}[nN]|\\([\\;,])/g, (_match, escaped: string | undefined) => escaped ?? "\n");
 }
 
 /**

@@ -123,7 +123,7 @@ export interface UpdateEventInput {
 	/**
 	 * C8(設計 05 §1-b・§2「場所」スロット)。三値: 省略=変更しない / null=構造化場所を除去
 	 * (LOCATION テキストは温存。vevent-patch.ts の VEventPatchFields.structuredLocation コメント参照)/
-	 * StructuredLocationInput=設定(LOCATION も title で上書き)。
+	 * StructuredLocationInput=設定(LOCATION も「名前 + 住所」で上書き)。
 	 */
 	structuredLocation?: StructuredLocationInput | null;
 	/**

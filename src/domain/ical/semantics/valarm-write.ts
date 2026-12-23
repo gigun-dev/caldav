@@ -102,7 +102,7 @@ const REFERENCEFRAME_PARAM: Parameter = { name: "X-APPLE-REFERENCEFRAME", values
  *  (1) X-APPLE-REFERENCEFRAME=1 を足す(VEVENT 側は書かない)。
  *  (2) パラメータ順が VEVENT 版(VALUE, X-TITLE, X-ADDRESS, X-APPLE-RADIUS)と違い、実測は
  *      VALUE, X-APPLE-RADIUS, X-APPLE-REFERENCEFRAME, X-TITLE の順。バイト忠実のためこの順に並べ替える。
- * encodeText(X-TITLE/X-ADDRESS)や geo:lat,lon の value 組み立てといった符号化ロジックは
+ * X-TITLE/X-ADDRESS の符号化や geo:lat,lon の value 組み立てといった符号化ロジックは
  * buildStructuredLocationProperty から再利用する(二重実装しない — DRY より「符号化の単一情報源」を優先)。
  */
 function buildProximityStructuredLocationProperty(input: ProximityAlarmInput): Property {

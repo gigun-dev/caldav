@@ -35,10 +35,9 @@ import { encodeText } from "../values/text-value";
 import { formatRecurrenceRule, type RecurrenceRule } from "../values/recurrence-rule";
 import { buildStartRelativeAlarm } from "./vevent-alarm";
 import {
-	upsertStructuredLocationProperty,
+	upsertEventLocation,
 	structuredLocationHasGeo,
 	structuredLocationDegradeText,
-	VEVENT_STRUCTURED_LOCATION_OPTIONS,
 	type StructuredLocationInput,
 } from "./structured-location-write";
 import type { NowStamp } from "./vtodo-stamp";
@@ -123,7 +122,7 @@ export interface VEventFields {
 	travelMinutes?: number;
 	/**
 	 * C8(設計 05 §1-b・§2「場所」スロット): 構造化された場所。省略なら X-APPLE-STRUCTURED-LOCATION を
-	 * 書かない。設定時は author 規約どおり **LOCATION を structuredLocation.title で上書きする**
+	 * 書かない。設定時は author 規約どおり **LOCATION も「名前 + 住所」で上書きする**
 	 * (=このファイル内で location フィールドより後に適用する。LOCATION と structuredLocation を
 	 * 両方渡すのは想定外の組み合わせだが、後勝ちにして防御的に倒す — zod describe で両立を避けるよう
 	 * 案内するのは application/presentation 層の責務)。DESCRIPTION への合成(会議ブロック)とは異なる
@@ -191,16 +190,7 @@ export function buildVEventCalendar(fields: VEventFields): Component {
 		// geo 無しは degrade — X-APPLE-STRUCTURED-LOCATION(value = geo:lat,lon URI)を書かず、LOCATION に
 		// title(+住所)だけを併記する(structuredLocationDegradeText。geo が取れなかった住所のみ登録)。
 		if (structuredLocationHasGeo(fields.structuredLocation)) {
-			vevent = upsertProperty(vevent, "LOCATION", encodeText(fields.structuredLocation.title));
-			// 2026-07-24 実機確認済み(本採用): X-ADDRESS を外し X-APPLE-RADIUS を常に書くと、iOS
-			// カレンダーで地図ピン + タップ可能な場所 + Time to Leave が handle 無しで表示された。
-			// VTODO proximity(valarm-write.ts)はこのオプションを渡さないので無関係
-			// (structured-location-write.ts の定数コメント参照)。
-			vevent = upsertStructuredLocationProperty(
-				vevent,
-				fields.structuredLocation,
-				VEVENT_STRUCTURED_LOCATION_OPTIONS,
-			);
+			vevent = upsertEventLocation(vevent, fields.structuredLocation);
 		} else {
 			vevent = upsertProperty(vevent, "LOCATION", encodeText(structuredLocationDegradeText(fields.structuredLocation)));
 		}

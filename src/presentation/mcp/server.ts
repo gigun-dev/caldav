@@ -1483,7 +1483,7 @@ const updateEventInputShape = {
 		.describe(
 			"構造化された場所。省略=変更しない / null=構造化データのみ除去(LOCATION テキストは温存。" +
 				"表示テキストも外したい場合は location:null を併用)/ オブジェクト=設定・差し替え" +
-				"(LOCATION も title で上書き)。",
+				"(LOCATION も「名前 + 住所」で上書き)。",
 		),
 	conference: conferenceInputSchema
 		.nullable()
