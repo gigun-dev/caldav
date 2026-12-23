@@ -208,6 +208,52 @@ describe("patchVTodoFields", () => {
 		};
 		expect(() => patchVTodoFields(vtodo, { due: { kind: "remove" } })).toThrow(/RRULE/);
 	});
+
+	// カレンダー用の別の日付(X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR)。iOS のカレンダーは期日より優先して
+	// この日に表示するので、期日だけ動かすと古い日に出続ける(2026-12-24、iPhone 12 mini / iOS 27.3 で実測)。
+	describe("カレンダー用の別の日付は iOS と同じ条件で外す", () => {
+		const ALT = "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR";
+		const DATE = [{ name: "VALUE", values: ["DATE"] }];
+		const withAlt: Component = {
+			name: "VTODO",
+			properties: [
+				{ name: "DTSTART", parameters: DATE, value: "20270512" },
+				{ name: "DUE", parameters: DATE, value: "20270512" },
+				{ name: ALT, parameters: [], value: "20270509T000000Z" },
+			],
+			components: [],
+		};
+		test("期日が変われば外す(別の日・時刻付き・除去)", () => {
+			for (const due of [
+				{ kind: "date", raw: "20270520" },
+				{ kind: "date-time", raw: "20270512T090000", tzid: "Asia/Tokyo" },
+				{ kind: "remove" },
+			] as const) {
+				expect(propValue(patchVTodoFields(withAlt, { due }), ALT)).toBeUndefined();
+			}
+		});
+		test("同じ期日の書き直しや、期日に触れない更新では残す", () => {
+			expect(propValue(patchVTodoFields(withAlt, { due: { kind: "date", raw: "20270512" } }), ALT)).toBe("20270509T000000Z");
+			expect(propValue(patchVTodoFields(withAlt, { summary: "x" }), ALT)).toBe("20270509T000000Z");
+		});
+		test("繰り返しを設定したら外す", () => {
+			const recurrence = { freq: "WEEKLY" } as NonNullable<Parameters<typeof patchVTodoFields>[1]["recurrence"]>;
+			expect(propValue(patchVTodoFields(withAlt, { recurrence }), ALT)).toBeUndefined();
+		});
+	});
+
+	test("DTSTART + DURATION のタスクの期日を変えると DURATION を外す(DUE との併存は §3.6.2 違反)", () => {
+		const vtodo: Component = {
+			name: "VTODO",
+			properties: [
+				{ name: "DTSTART", parameters: [], value: "20270510T010000Z" },
+				{ name: "DURATION", parameters: [], value: "PT1H" },
+			],
+			components: [],
+		};
+		expect(propValue(patchVTodoFields(vtodo, { due: { kind: "date", raw: "20270520" } }), "DURATION")).toBeUndefined();
+		expect(propValue(patchVTodoFields(vtodo, { due: { kind: "remove" } }), "DURATION")).toBeUndefined();
+	});
 });
 
 describe("removeDueAnchoredAlarmTriggers", () => {
