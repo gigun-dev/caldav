@@ -6,8 +6,8 @@
 # deploy はここでは行わない。Cloudflare Workers Builds(ダッシュボードで repo を Git 連携)が
 #   main への push で deploy する。理由: API トークンを GitHub secret に置かずに済み、
 #   PR には非本番 version(preview URL)が自動生成される。
-#   安全性は「main を branch protection で保護 + この check を required status に指定」で担保する
-#   (checks を通った PR だけが main にマージ → Cloudflare が deploy)。
+#   Workers Builds はこの CI の結果を待たない。壊れた版を本番に出さないための検査は、
+#   deploy command(`bun run deploy`)の先頭の `bun run check` が行う。
 #
 # なぜ bun か: PM は Bun。テストランナーも bun test。ローカルと CI の実行系を揃える
 #   (node/npm と二重管理して乖離するのを避ける)。tsc / depcruise は bunx で叩く。

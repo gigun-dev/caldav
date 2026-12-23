@@ -8,8 +8,8 @@ description: 本番デプロイの流れと、デプロイ後の受け入れ確�
 ## デプロイの正規ルート
 
 - **main への push → Workers Builds が自動 deploy**(deploy command = `bun run deploy` =
-  `wrangler d1 migrations apply --remote && wrangler deploy`。migrate→deploy が一体)。
-- push 前に `make check`(pre-push hook でも強制。境界→tsc→test)。
+  `bun run check && wrangler d1 migrations apply --remote && wrangler deploy`。検査→migrate→deploy が一体)。
+- 検査(境界→tsc→test)が失敗すると、マイグレーションも deploy も行われず、本番は前の版のまま残る。
 - **D1 マイグレーションは前方互換(expand/contract)規律が必須** — migrations/README.md を読む。
   破壊的変更の contract フェーズだけは `make deploy-migrations` で人がレビューしながら手動適用。
 - proxy(Cloud Run)は変更時のみ `make deploy-proxy` で手動デプロイ。

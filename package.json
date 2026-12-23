@@ -3,7 +3,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler d1 migrations apply caldav-production --remote && wrangler deploy --minify",
+    "check": "bun run build:ui && bun run boundaries && bun run typecheck && bun run typecheck:worker && bun run typecheck:ui && bun run test && bun run test:worker",
+    "deploy": "bun run check && wrangler d1 migrations apply caldav-production --remote && wrangler deploy --minify",
     "cf-typegen": "wrangler types --env-interface CloudflareBindings",
     "test": "bun test test/domain test/application test/infrastructure test/presentation test/integration",
     "test:worker": "vitest run",
