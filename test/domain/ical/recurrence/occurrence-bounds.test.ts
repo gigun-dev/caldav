@@ -7,6 +7,7 @@
 // =============================================================================
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { parse } from "../../../../src/domain/ical";
 import { ICalendarObject } from "../../../../src/domain/ical/semantics";
 import type { VEvent, VJournal, VTodo } from "../../../../src/domain/ical/semantics";
@@ -211,6 +212,12 @@ describe("computeOccurrenceBounds — VTODO", () => {
 		const expected = Date.UTC(2026, 11, 23, 0, 0, 0);
 		expect(bounds.firstMillis).toBe(expected);
 		expect(bounds.lastMillis).toBe(expected);
+	});
+
+	test("DUE と DURATION の併存(iOS が期日を付けて送る形): iOS の表示と同じく DUE で決める", () => {
+		const todo = loadVTodo(readFileSync(`${import.meta.dir}/../fixtures/real-ios/vtodo-due-with-duration.ics`, "utf8"));
+		const bounds = computeOccurrenceBounds(iterator, { componentKind: "VTODO", master: todo, overrides: [] }, OPTS);
+		expect(bounds).toEqual({ firstMillis: Date.UTC(2027, 4, 25), lastMillis: Date.UTC(2027, 4, 25) });
 	});
 
 	test("DTSTART のみ(DUE/DURATION 無し): CREATED があっても無視され first=last=DTSTART", () => {

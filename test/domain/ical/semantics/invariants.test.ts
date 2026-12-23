@@ -76,19 +76,9 @@ describe("I3: VEVENT の DTEND/DURATION 排他・DTEND は DTSTART より前に�
 	});
 });
 
-describe("I4: VTODO の DUE/DURATION 排他・DURATION には DTSTART 必須", () => {
-	test("DURATION あり DTSTART 無し → I4", () => {
-		expectViolation(
-			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VTODO\nUID:a\n${VALID_STAMP}\nDURATION:PT1H\nEND:VTODO\nEND:VCALENDAR`,
-			"I4",
-		);
-	});
-	test("DUE と DURATION 併存 → I4", () => {
-		expectViolation(
-			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VTODO\nUID:a\n${VALID_STAMP}\nDTSTART:20260101T100000Z\nDUE:20260102T100000Z\nDURATION:PT1H\nEND:VTODO\nEND:VCALENDAR`,
-			"I4",
-		);
-	});
+// DURATION と DUE / DTSTART の組み合わせ(§3.6.2)は検証しない。iOS が違反した形を送るため
+// (実データは fixtures/real-ios/vtodo-du*.ics、受理は put-preconditions.test.ts)。
+describe("I4: VTODO の DUE は DTSTART より前にならない", () => {
 	// 2026-07-08 レビュー時追記(§3.8.2.3): DUE は DTSTART より後。同値型・比較可能形態でのみ検証。
 	// 2026-07-10 実測修正(iOS 26.5、docs 06 A4): iOS は「期限日付のみ」で DTSTART==DUE(同日)を
 	// 常用する(real-ios/vtodo-completed.ics)。同値は違反にしない(逆転だけ違反)ように緩和した。

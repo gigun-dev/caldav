@@ -72,6 +72,9 @@ TZID・DTSTART=DUE・VALARM TRIGGER=due の UTC 瞬間・UID=X-WR-ALARMUID)は�
 忠実に再現しているが、UID・DTSTAMP 等の個別の値は実キャプチャのバイト列そのものではない**
 点に注意(位置情報等の個人情報は元から含まれていないため伏せ字化は不要)。
 
+- `vtodo-duration-without-dtstart.ics` / `vtodo-due-with-duration.ics`(2026-12-24、iPhone 12 mini / iOS 27.3): サーバーに
+  置いた `DTSTART` + `DURATION` のタスクを、題名だけ変えたとき / 期日を付けたときの PUT。検証用データなので伏せ字なし。
+
 ## 伏せ字化(個人情報)
 
 生キャプチャに含まれていた実在の位置情報を伏せ字化した(それ以外はバイトそのまま):
