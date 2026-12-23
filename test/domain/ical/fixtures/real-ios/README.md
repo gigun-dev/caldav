@@ -49,6 +49,15 @@ iOS は物理行を**文字境界**で折る(マルチバイト UTF-8 を分割�
 | `vtodo-recurring-master.ics` | D4 第3ラウンド(2026-07-12) | 反復 VTODO のマスター。`RRULE:FREQ=WEEKLY;UNTIL=...;BYDAY=SU,SA` + `DTSTART;TZID=Asia/Tokyo=DUE;TZID` + 時刻 VALARM + VTIMEZONE。反復完了で iOS が DTSTART/DUE を前進させる(06 D4) | 冪等 |
 | `vtodo-recurring-completed-instance.ics` | D4 第3ラウンド(2026-07-12) | 反復 VTODO の完了スナップショット。**新 UID・RRULE 除去**・STATUS:COMPLETED + COMPLETED + PERCENT-COMPLETE:100 + その回の DTSTART/DUE + VALARM コピー。iOS の「マスター前進+スナップショット分離」モデルの片割れ | 冪等 |
 | `vtodo-timed-due.ics` | V6(2026-07-13) | 単発(非反復)の時刻付きリマインダー。`DTSTART;TZID=Asia/Tokyo=DUE;TZID` + VTIMEZONE(Asia/Tokyo、DTSTART:19510909T010000 の JST 制定形)+ VALARM(TRIGGER が due 時刻の絶対 UTC)。`vtodo-write.test.ts`/`create-todo.test.ts` の V6(due への時刻付き統合)構造比較テストが参照する | 冪等 |
+| `zero-length-event.ics` | 拒否点検(2026-12-24) | 0 分の予定。`DTEND` = `DTSTART` | オクテット等価 |
+| `cross-timezone-event.ics` | 拒否点検(2026-12-24) | 開始 Asia/Tokyo 20:00、終了 Pacific/Honolulu の同日 08:00。表記上は逆転するが正しい予定 | オクテット等価 |
+| `override-timed-to-allday-and-zero.ics` | 拒否点検(2026-12-24) | 時刻付きの毎日の予定。1 回を終日(`RECURRENCE-ID` は UTC の時刻を **Z なし**)、別の 1 回を 0 分に変更。EXDATE つき | オクテット等価 |
+| `override-newyork-to-allday.ics` | 拒否点検(2026-12-24) | America/New_York の毎日の予定の 1 回を終日に変更。`RECURRENCE-ID` が端末やマスターの現地時刻ではなく UTC だと分かる例 | オクテット等価 |
+| `override-allday-to-timed.ics` | 拒否点検(2026-12-24) | 終日の毎日の予定の 1 回を時刻付きに変更。`RECURRENCE-ID;VALUE=DATE` | オクテット等価 |
+
+**補足(拒否点検 2026-12-24)**: この 5 本だけは **iOS 27.3 Simulator** で、EventKit で作った架空の予定を
+純正の同期(`dataaccessd`)が検証専用サーバーへ PUT したもの。標準アプリの画面からの操作と実機は未確認。
+個人情報は含まない。経緯は docs/modeling/06「保存・削除を拒否したときの挙動と、iOS が送る形」。
 
 **補足(第3ラウンド 2026-07-12)**: `vtodo-recurring-*` の2本は VTODO/リマインダー挙動検証
 (docs/modeling/06 §D)で採取。キャプチャ経路は本作 dev サーバー(caldav-dev.097969.xyz →

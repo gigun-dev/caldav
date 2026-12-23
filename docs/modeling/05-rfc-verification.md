@@ -37,6 +37,7 @@
         DTEND(§3.8.2.2)と同じ「後 MUST」要求が DUE にもある。当初この訂正5は DTEND のみ言及していた。
         なお「値型一致」は VALUE 型(DATE/DATE-TIME)のみ MUST であって形態(floating/utc/zoned+tzid)一致まで
         縛るのは RECURRENCE-ID だけ(§3.8.4.4・下記75行)。DUE/DTEND は値型一致のみ。 -->
+   実装は DUE・DTEND とも同時刻を受理し、逆転だけを拒否する(iOS が常用する形。03 の I3/I4、06)。
 6. **VTIMEZONE は STANDARD か DAYLIGHT の少なくとも1つ**(両方必須ではない)(§3.6.5)。
 7. **SEQUENCE の増加は「significant revision」ごと**(§3.8.7.4)。全改訂ではない。
    繰り返しインスタンスごとに異なる SEQUENCE を持ちうる。

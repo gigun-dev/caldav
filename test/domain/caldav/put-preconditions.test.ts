@@ -6,6 +6,7 @@
 //   - R4: UID 衝突 / UID 変更
 // 併せて valid-calendar-data(parse 失敗)も確認する。
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import {
 	checkPutPreconditions,
 	resourceUri,
@@ -148,5 +149,14 @@ describe("max-resource-size(サーバーポリシー)", () => {
 		const ics = veventIcs("u1");
 		expect(names(input({ ics, policy: { maxResourceSize: 10_000 } })).has("max-resource-size")).toBe(false);
 		expect(names(input({ ics, policy: { maxResourceSize: 10 } })).has("max-resource-size")).toBe(true);
+	});
+});
+
+// iOS は 403 を受けると、新規の予定を端末から消し、編集をサーバーの内容へ戻す(docs/modeling/06)。
+// 「拒否」が利用者の変更の消失を意味するので、iOS が実際に送った形はすべて受理する。
+describe("iOS が実際に送った形はすべて受理する", () => {
+	const dir = `${import.meta.dir}/../ical/fixtures/real-ios`;
+	test.each(readdirSync(dir).filter((name) => name.endsWith(".ics")))("%s", (name) => {
+		expect(checkPutPreconditions(input({ ics: readFileSync(`${dir}/${name}`, "utf8") }))).toEqual([]);
 	});
 });

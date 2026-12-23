@@ -295,7 +295,10 @@ export function eventFromOccurrence(
 	zoneOf: (tzid: string) => string,
 	timeZone: string,
 ): Event {
-	const isAllDay = !isCalDateTime(occurrence.recurrenceId);
+	// override は自身の DTSTART で判定する。recurrenceId は「元の回」の値なので、1回だけ終日に変えた
+	// (またはその逆の)回では型が実際と食い違う。master 由来の回は recurrenceId がその回の DTSTART。
+	const ownStart = occurrence.source === "override" ? occurrence.component.dtstart : undefined;
+	const isAllDay = !isCalDateTime(ownStart ?? occurrence.recurrenceId);
 	const start = isAllDay
 		? formatDateOnlyLocal(occurrence.startMillis, timeZone)
 		: epochToIsoLocal(occurrence.startMillis, timeZone);

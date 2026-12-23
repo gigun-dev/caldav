@@ -131,7 +131,7 @@ export function expandRecurrenceSet(
 			// 過度に緩めない — 契約違反は呼び出し側のバグなので application 層で弾くべき)。
 			continue;
 		}
-		overrideByEpoch.set(instantOfDateValue(rid, instantOpts), ov);
+		overrideByEpoch.set(recurrenceIdInstant(rid, dtstart, instantOpts), ov);
 	}
 
 	// --- 生候補の列挙(RRULE → RDATE の順。maxOccurrences 予算を共有する)---------------
@@ -314,6 +314,22 @@ export function instantOfDateValue(v: CalDate | CalDateTime, opts: { zoneOf: (tz
 }
 
 /**
+ * RECURRENCE-ID が指す「元の回」の時刻。マスターが非 floating なのに RECURRENCE-ID が floating なら
+ * UTC と読む。iOS は1回だけを終日や floating に変えたとき、UTC の時刻を Z なしで書く
+ * (実測: docs/modeling/06)。floatingTimeZone で解釈すると元の回と一致せず、元の回と変更後の回が
+ * 二重に出る。
+ */
+export function recurrenceIdInstant(
+	rid: CalDate | CalDateTime,
+	masterDtstart: CalDate | CalDateTime,
+	opts: { zoneOf: (tzid: string) => string; floatingTimeZone: string },
+): number {
+	const isUtcWithoutZ =
+		isCalDateTime(rid) && rid.kind === "floating" && isCalDateTime(masterDtstart) && masterDtstart.kind !== "floating";
+	return instantOfDateValue(isUtcWithoutZ ? { ...rid, kind: "utc" } : rid, opts);
+}
+
+/**
  * RecurrenceIterator に渡す壁時計フィールドへ変換する。DATE 値は時分秒 0。
  * うるう秒(秒=60)は instant.ts / effective-period.ts と同じ方針で計算時のみ 59 にクランプする
  * (iterator に 60 を渡すと ical.js 側の Date 相当処理で繰り上がる可能性があるための保険)。
@@ -439,8 +455,7 @@ function effectivePeriodForOccurrence(
 		}
 		const dayDiff = calendarDaysBetween(masterDtstart, dtend);
 		// 日数差を DurationValue{days} として合成し、addDuration(nominal)へ委譲する。
-		// 0 日差(本来 I3 で DTEND>DTSTART が強制されるので通常起きないが、壊れたデータへの
-		// 保険として符号 0 も durationValue が受理する)。
+		// 0 日差は I3 が許す(逆転だけを違反にしている)ので起こりうる。長さ 0 として扱う。
 		const duration = durationValue({ positive: dayDiff >= 0, days: Math.abs(dayDiff) });
 		return effectiveEventPeriod({ dtstart: occStart, duration }, opts);
 	}

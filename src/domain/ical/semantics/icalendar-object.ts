@@ -9,18 +9,20 @@
 // 持ち込まない(コンテキスト境界。iCalendar は最も内側)。
 //
 // 【validate の集約構造】
-// この validate() は I1(VCALENDAR 自身)と I8(VCALENDAR 全体を横断する TZID 参照整合)を
-// 見たうえで、配下の VEvent/VTodo/VTimezone の validate() をすべて連結して返す。
+// この validate() は I1(VCALENDAR 自身)、I8(VCALENDAR 全体を横断する TZID 参照整合)、
+// I6 のうち RECURRENCE-ID(マスターとオーバーライドの2つを見比べる)を見たうえで、
+// 配下の VEvent/VTodo/VTimezone の validate() をすべて連結して返す。
 // 「全違反を集めて返す」方針(errors.ts)なので、途中で throw も打ち切りもしない。
 // =============================================================================
 
 import type { Component } from "../structure/types";
+import type { CalDate, CalDateTime } from "../values";
 import { InvariantViolation } from "./errors";
-import { VEvent } from "./vevent";
+import { safe, VEvent } from "./vevent";
 import { VTodo } from "./vtodo";
 import { VJournal } from "./vjournal";
 import { VTimezone } from "./vtimezone";
-import { firstProp, paramFirst, rawValue, subComponents, valueType } from "./helpers";
+import { firstProp, isCalDateTime, paramFirst, parseDateOrDateTime, rawValue, subComponents, valueType } from "./helpers";
 
 export class ICalendarObject {
 	private constructor(private readonly component: Component) {}
@@ -101,12 +103,63 @@ export class ICalendarObject {
 		// --- I8: TZID 参照整合 + TZID の MUST NOT(UTC 値・DATE 型への付与)-----------
 		violations.push(...this.validateTzidReferences());
 
+		// --- I6: RECURRENCE-ID とマスターの DTSTART の整合 ----------------------------
+		violations.push(...this.validateRecurrenceIds());
+
 		// --- 配下コンポーネントの validate をすべて連結 -----------------------------
 		for (const tz of this.timezones()) violations.push(...tz.validate());
 		for (const ev of this.events()) violations.push(...ev.validate());
 		for (const td of this.todos()) violations.push(...td.validate());
 		for (const jo of this.journals()) violations.push(...jo.validate());
 
+		return violations;
+	}
+
+	/**
+	 * I6 のうち RECURRENCE-ID の検証(§3.8.4.4)。比較相手は "the DTSTART property contained within
+	 * the recurring component"、つまり同じ UID のマスターの DTSTART。
+	 *
+	 * 2026-12-24 修正: 以前はオーバーライド**自身**の DTSTART と比べていた。自身の DTSTART は変更後の
+	 * 値なので、「時刻付きの繰り返しの1回だけを終日にする」(その逆も)という正当な変更を 403 で
+	 * 拒否し、iOS はその変更を端末から消していた(docs/modeling/06)。
+	 *
+	 * 【floating の片方向だけを見る理由】§3.8.4.4 は floating の相互一致を MUST とするが、iOS は
+	 * マスターが非 floating でも、オーバーライドが終日か floating なら UTC の時刻を Z なしで書く。
+	 * これは受理し、展開側(expansion.ts の recurrenceIdInstant)が UTC と解釈する。
+	 *
+	 * 【自身の DTSTART と合う形も通す理由】マスターとだけ比べると、以前は受理していた形を新たに
+	 * 拒否してしまう(iOS は RECURRENCE-ID をオーバーライド側の時間帯で書くので、floating のマスターに
+	 * TZID 付きが来うる。マスターだけ終日へ変えて古いオーバーライドが残ったデータもある)。403 は
+	 * iOS では変更の消失を意味し、展開側はこれらを読めるので、どちらとも合わないものだけを違反にする。
+	 *
+	 * マスターが無い(招待された回だけを持つ等)ときは比較相手が無いので何も言わない。
+	 */
+	private validateRecurrenceIds(): InvariantViolation[] {
+		const violations: InvariantViolation[] = [];
+		const matches = (start: CalDate | CalDateTime, rid: CalDate | CalDateTime): boolean =>
+			isCalDateTime(start) && isCalDateTime(rid)
+				? start.kind !== "floating" || rid.kind === "floating"
+				: isCalDateTime(start) === isCalDateTime(rid);
+		for (const name of ["VEVENT", "VJOURNAL"]) {
+			const components = subComponents(this.component, name);
+			for (const c of components) {
+				const ridProp = firstProp(c, "RECURRENCE-ID");
+				if (ridProp === undefined) continue;
+				const master = components.find(
+					(m) => firstProp(m, "RECURRENCE-ID") === undefined && rawValue(m, "UID") === rawValue(c, "UID"),
+				);
+				const masterStart = master && firstProp(master, "DTSTART");
+				const ownStart = firstProp(c, "DTSTART");
+				safe(violations, "I6", name, () => {
+					const rid = parseDateOrDateTime(ridProp); // 比較相手が無くても、値として読めることは確かめる。
+					if (masterStart === undefined || matches(parseDateOrDateTime(masterStart), rid)) return;
+					if (ownStart !== undefined && matches(parseDateOrDateTime(ownStart), rid)) return;
+					violations.push(
+						new InvariantViolation("I6", name, "RECURRENCE-ID must match the master's DTSTART in value type, and be floating if it is floating (§3.8.4.4)"),
+					);
+				});
+			}
+		}
 		return violations;
 	}
 

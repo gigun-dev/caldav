@@ -57,18 +57,22 @@ describe("I2: VEVENT/VTODO は UID + DTSTAMP(UTC)必須", () => {
 	});
 });
 
-describe("I3: VEVENT の DTEND/DURATION 排他・DTEND>DTSTART", () => {
+describe("I3: VEVENT の DTEND/DURATION 排他・DTEND は DTSTART より前にならない", () => {
 	test("DTEND と DURATION 併存 → I3", () => {
 		expectViolation(
 			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART:20260101T100000Z\nDTEND:20260101T110000Z\nDURATION:PT1H\nEND:VEVENT\nEND:VCALENDAR`,
 			"I3",
 		);
 	});
-	test("DTEND が DTSTART 以前(同時刻含む)→ I3", () => {
-		expectViolation(
-			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART:20260101T100000Z\nDTEND:20260101T100000Z\nEND:VEVENT\nEND:VCALENDAR`,
-			"I3",
-		);
+	const withTimes = (dtstart: string, dtend: string): string =>
+		`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VEVENT\nUID:a\n${VALID_STAMP}\n${dtstart}\n${dtend}\nEND:VEVENT\nEND:VCALENDAR`;
+	test("DTEND が DTSTART より前 → I3", () => {
+		expectViolation(withTimes("DTSTART:20260101T100000Z", "DTEND:20260101T095959Z"), "I3");
+		expectViolation(withTimes("DTSTART;VALUE=DATE:20260102", "DTEND;VALUE=DATE:20260101"), "I3");
+	});
+	// 時間帯をまたぐ予定は fixtures/real-ios/cross-timezone-event.ics で確かめる(put-preconditions.test.ts)。
+	test("DTEND が DTSTART と同時刻(iOS の 0 分の予定)→ 違反ゼロ", () => {
+		expectNoViolations(withTimes("DTSTART:20260101T100000Z", "DTEND:20260101T100000Z"));
 	});
 });
 
@@ -194,26 +198,55 @@ describe("§3.3.10: RRULE UNTIL の形態が DTSTART に整合する(I6)", () =>
 	});
 });
 
-// 2026-07-09 原文再照合で追加/緩和: RECURRENCE-ID の DTSTART 一致 MUST は §3.8.4.4 上
-// 「値型一致 + floating iff floating」の2点のみ。utc⇔utc/zoned+tzid の完全一致は MUST でない。
-// 旧実装(sameDateForm)は zoned DTSTART + utc RECURRENCE-ID を誤検知していた。その緩和の回帰。
-describe("§3.8.4.4: RECURRENCE-ID は DTSTART と値型一致 + floating iff floating(I6)", () => {
+// 比較相手はマスター("the recurring component")の DTSTART。オーバーライド自身の DTSTART は変更後の値
+// なので、それだけと比べると「1回だけ終日にする」等を誤って拒否する(2026-12-24 修正、docs/modeling/06)。
+// utc⇔utc / zoned+tzid の完全一致は MUST ではない(2026-07-09 原文再照合)。
+describe("§3.8.4.4: RECURRENCE-ID はマスターの DTSTART と値型一致 + floating なら floating(I6)", () => {
 	// Asia/Tokyo VTIMEZONE 同梱(zoned DTSTART の TZID 参照整合 I8 を満たすため)。
 	const TOKYO_TZ =
 		"BEGIN:VTIMEZONE\nTZID:Asia/Tokyo\nBEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:+0900\nTZOFFSETTO:+0900\nEND:STANDARD\nEND:VTIMEZONE";
-	// ④ 緩和の核心: zoned DTSTART(共に非 floating)+ utc RECURRENCE-ID → 違反ゼロが正しい。
-	//    旧 sameDateForm は kind(zoned vs utc)不一致で I6 を誤検知していた。
-	test("zoned DTSTART + utc RECURRENCE-ID → 違反ゼロ", () => {
-		expectNoViolations(
-			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\n${TOKYO_TZ}\nBEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART;TZID=Asia/Tokyo:20260101T100000\nRECURRENCE-ID:20260101T010000Z\nEND:VEVENT\nEND:VCALENDAR`,
-		);
+	const override = (dtstart: string, rid: string): string =>
+		`BEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART${dtstart}\nRECURRENCE-ID${rid}\nEND:VEVENT`;
+	const calendar = (...components: string[]): string =>
+		`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\n${TOKYO_TZ}\n${components.join("\n")}\nEND:VCALENDAR`;
+	const series = (master: string, own: string, rid: string): string =>
+		calendar(`BEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART${master}\nRRULE:FREQ=DAILY\nEND:VEVENT`, override(own, rid));
+
+	const ZONED = ";TZID=Asia/Tokyo:20260102T100000";
+	const UTC = ":20260102T010000Z";
+	const FLOATING = ":20260102T010000";
+	const DATE = ";VALUE=DATE:20260102";
+
+	test.each([
+		["zoned のマスター + utc", ZONED, ZONED, UTC],
+		["zoned のマスターの1回を終日に + Z なし UTC(iOS)", ZONED, DATE, FLOATING],
+		["zoned のマスターの1回を floating に + Z なし UTC(iOS)", ZONED, FLOATING, FLOATING],
+		["utc のマスターの1回を終日に + Z なし UTC(iOS)", UTC, DATE, FLOATING],
+		["終日のマスターの1回を時刻付きに + DATE(iOS)", DATE, ZONED, DATE],
+		// マスターとは合わないが自身の DTSTART とは合う。以前から受理しており、拒否に変えない。
+		["floating のマスターの1回を zoned に + zoned", FLOATING, ZONED, ZONED],
+		["マスターだけ終日へ変え、古いオーバーライドが残ったもの", DATE, ZONED, ZONED],
+	])("%s → 違反ゼロ", (_name, master, own, rid) => {
+		expectNoViolations(series(master, own, rid));
 	});
-	// ⑤ floating DTSTART なのに RECURRENCE-ID が utc(非 floating)→ floating iff floating 違反 I6。
-	test("floating DTSTART + utc RECURRENCE-ID → I6", () => {
-		expectViolation(
-			`BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//EN\nBEGIN:VEVENT\nUID:a\n${VALID_STAMP}\nDTSTART:20260101T100000\nRECURRENCE-ID:20260101T100000Z\nEND:VEVENT\nEND:VCALENDAR`,
-			"I6",
-		);
+
+	test.each([
+		["floating のマスター + utc", FLOATING, FLOATING, UTC],
+		["zoned のマスター + DATE", ZONED, ZONED, DATE],
+		["終日のマスター + DATE-TIME", DATE, DATE, UTC],
+	])("%s → I6", (_name, master, own, rid) => {
+		expectViolation(series(master, own, rid), "I6");
+	});
+
+	test("マスターが無ければ比較しない(招待された1回だけを持つ等)", () => {
+		expectNoViolations(calendar(override(DATE, FLOATING)));
+	});
+	test("値として読めない RECURRENCE-ID は、マスターが無くても I6", () => {
+		expectViolation(calendar(override(ZONED, ":not-a-date")), "I6");
+	});
+	test("VJOURNAL も同じ規則で検証する", () => {
+		expectViolation(series(ZONED, ZONED, DATE).replaceAll("VEVENT", "VJOURNAL"), "I6");
+		expectNoViolations(series(ZONED, DATE, FLOATING).replaceAll("VEVENT", "VJOURNAL"));
 	});
 });
 

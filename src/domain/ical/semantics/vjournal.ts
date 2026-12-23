@@ -138,7 +138,7 @@ export class VJournal {
 	// 「VJOURNAL にも期間がある」という誤解を型で許してしまう。
 
 	// ---------------------------------------------------------------------------
-	// validate: I2(UID/DTSTAMP)+ カーディナリティ + I5/I6(RRULE)+ I6(RECURRENCE-ID)
+	// validate: I2(UID/DTSTAMP)+ カーディナリティ + I5/I6(RRULE)
 	// VTodo/VEvent と違い I3/I4(DTEND/DUE 系)は存在しない(jourprop に無いので検証しようがない)。
 	// STATUS の値列挙検証もしない(VTodo と同粒度、スコープ外)。
 	// ---------------------------------------------------------------------------
@@ -176,29 +176,7 @@ export class VJournal {
 			});
 		}
 
-		// --- I6 相当: RECURRENCE-ID の DTSTART との整合(VEvent と同粒度: 値型一致 + floating iff floating)---
-		// VJournal は DTEND/DUE が無いので VEvent/VTodo の「値型一致 MUST」比較対象を持たないが、
-		// RECURRENCE-ID の §3.8.4.4 MUST(値型一致 + floating iff floating)は DTSTART さえあれば
-		// 独立に検証できる。VEvent.validate() の同ロジックと同じ精密化(2026-07-09 原文再照合)を適用する。
-		const dtstartProp = firstProp(c, "DTSTART");
-		const ridProp = firstProp(c, "RECURRENCE-ID");
-		if (dtstartProp !== undefined && ridProp !== undefined) {
-			safe(violations, "I6", "VJOURNAL", () => {
-				const start = parseDateOrDateTime(dtstartProp);
-				const rid = parseDateOrDateTime(ridProp);
-				const startDt = isCalDateTime(start);
-				const ridDt = isCalDateTime(rid);
-				if (startDt !== ridDt) {
-					add("I6", "RECURRENCE-ID value type must match DTSTART (DATE vs DATE-TIME) (§3.8.4.4)");
-				} else if (startDt && ridDt) {
-					const startFloating = start.kind === "floating";
-					const ridFloating = rid.kind === "floating";
-					if (startFloating !== ridFloating) {
-						add("I6", "RECURRENCE-ID must be floating (local time) if and only if DTSTART is floating (§3.8.4.4)");
-					}
-				}
-			});
-		}
+		// RECURRENCE-ID(I6)はマスターとの比較なので ICalendarObject.validate が検証する。
 
 		// --- I5/I6: RRULE の UNTIL/COUNT 排他・UNTIL 値型一致(VEvent/VTodo と共通のロジックを流用)---
 		validateRRule(violations, "VJOURNAL", c);

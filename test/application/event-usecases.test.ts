@@ -4,6 +4,7 @@
 // create-todo/update-todo/delete-todo のテスト群と対称。start/end 遷移(終日⇄時刻付き)・
 // recurrence 全置換/除去・location/url・end 除去・start>end 入力エラー・削除を確認する。
 import { describe, it, expect, beforeEach } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
 	CreateEvent,
 	UpdateEvent,
@@ -28,7 +29,7 @@ import {
 	TEST_RECURRENCE_ITERATOR,
 	makeTestCollection,
 } from "./fakes";
-import { collectionId as mkCollectionId } from "../../src/domain/caldav";
+import { collectionId as mkCollectionId, resourceUri } from "../../src/domain/caldav";
 
 describe("event usecases", () => {
 	let collectionRepo: FakeCalendarCollectionRepository;
@@ -405,6 +406,21 @@ describe("event usecases", () => {
 		await expect(
 			updateEvent.execute({ owner: TEST_OWNER, eventId: id, start: "2026-07-20" }),
 		).rejects.toBeInstanceOf(StartAfterEndError);
+	});
+
+	it("iOS が作った 0 分の予定(DTEND=DTSTART)も、時刻に触れない更新ができる", async () => {
+		const ics = readFileSync(`${import.meta.dir}/../domain/ical/fixtures/real-ios/zero-length-event.ics`, "utf8");
+		const uid = /^UID:(.+?)\r?$/m.exec(ics)![1]!;
+		await new PutCalendarObject(collectionRepo, resourceRepo, uow, TEST_RECURRENCE_ITERATOR).execute({
+			owner: TEST_OWNER,
+			collectionId: mkCollectionId("calendar"),
+			resourceUri: resourceUri(`${uid}.ics`),
+			ics,
+			condition: { kind: "must-not-exist" },
+		});
+		const { event } = await updateEvent.execute({ owner: TEST_OWNER, eventId: uid, title: "変更後", timeZone: "Asia/Tokyo" });
+		expect(event.title).toBe("変更後");
+		expect(event.end).toBe(event.start);
 	});
 
 	it("alarms を全置換→全除去でき、start 変更では相対トリガーが自動追従する(VALARM を触らない)", async () => {

@@ -353,6 +353,10 @@ export class UpdateEvent {
 		looked: LookedUpEvent,
 		zoneOf: (tzid: string) => string,
 	): void {
+		// 時刻に触れない更新では既存値を検査しない。iOS が作った 0 分の予定(DTEND=DTSTART)の
+		// 題名を変えるだけで StartAfterEndError になってしまうため。
+		if (input.start === undefined && input.end === undefined) return;
+
 		// 実効 start(新 or 既存)の値型・epoch。既存 DTSTART は §3.6.1 で必ずある想定。
 		const effStartType: "DATE" | "DATE-TIME" | undefined =
 			parsedStart !== undefined

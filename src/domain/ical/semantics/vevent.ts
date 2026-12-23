@@ -36,6 +36,7 @@ import {
 	isCalDateTime,
 	parseDateOrDateTime,
 	rawValue,
+	sameDateForm,
 	subComponents,
 	valueType,
 } from "./helpers";
@@ -204,7 +205,7 @@ export class VEvent {
 			});
 		}
 
-		// --- I3: DTEND と DURATION 排他。DTEND > DTSTART(同時刻不可 MUST)-----------
+		// --- I3: DTEND と DURATION 排他。DTEND が DTSTART より前なら違反 -----------
 		const hasDtend = firstProp(c, "DTEND") !== undefined;
 		const hasDuration = firstProp(c, "DURATION") !== undefined;
 		if (hasDtend && hasDuration) {
@@ -214,48 +215,30 @@ export class VEvent {
 		const dtstartProp = firstProp(c, "DTSTART");
 		const dtendProp = firstProp(c, "DTEND");
 
-		// --- I6: 値型一致(DTEND/RECURRENCE-ID/UNTIL が DTSTART と一致)--------------
-		//     と I3 の DTEND>DTSTART は DTSTART が読めることが前提なので、まとめて処理。
+		// --- I6: 値型一致(DTEND/UNTIL が DTSTART と一致)--------------
+		//     と I3 の逆転検査は DTSTART が読めることが前提なので、まとめて処理。
 		safe(violations, "I6", "VEVENT", () => {
 			const start = dtstartProp !== undefined ? parseDateOrDateTime(dtstartProp) : undefined;
 
-			// DTEND の値型は DTSTART と一致 MUST(§3.8.2.2)。さらに DTEND>DTSTART(I3)。
+			// DTEND の値型は DTSTART と一致 MUST(§3.8.2.2)。さらに逆転していないこと(I3)。
 			if (dtendProp !== undefined && start !== undefined) {
 				const end = parseDateOrDateTime(dtendProp);
 				// 値型(DATE/DATE-TIME)の一致だけ I6 で見る(DTEND は形態=tzid までは縛らない)。
 				if (isCalDateTime(start) !== isCalDateTime(end)) {
 					add("I6", "DTEND value type must match DTSTART (DATE vs DATE-TIME) (§3.8.2.2)");
-				} else if (compareDateValue(end, start) <= 0) {
-					// 同時刻も不可(MUST)。<= 0 を違反とする。
-					add("I3", "DTEND must be strictly after DTSTART (§3.8.2.2)");
+				} else if (sameDateForm(end, start) && compareDateValue(end, start) < 0) {
+					// 形態(TZID)が違うときは比べない。東京 20:00 発 → ホノルル同日 08:00 着のように、
+					// 表記上の時刻が逆転していても正しい予定がある(iOS は開始と終了に別の時間帯を選べる)。
+					// RFC は同時刻も不可(MUST be later)だが、iOS は 0 分の予定を DTEND=DTSTART で送る
+					// (実測: docs/modeling/06)。403 で拒否すると iOS は予定を端末から消すので、逆転だけを
+					// 違反にする(VTODO の DUE=DTSTART を許容した I4 と同じ判断)。
+					// 終日(DATE)の同日も同じ扱いにする。長さ 0 のデータとして展開できるため。
+					add("I3", "DTEND must not be earlier than DTSTART (§3.8.2.2; iOS sends equal for zero-length events, allowed)");
 				}
 			}
 
-			// RECURRENCE-ID の DTSTART との一致 MUST(§3.8.4.4)。
-			// 2026-07-09 原文再照合で緩和: §3.8.4.4 の明示 MUST は次の2点のみ(docs/05 の 2026-07-09 精密化)。
-			//   (1) 値型一致(DATE ⇔ DATE-TIME)
-			//   (2) 「floating であるのは DTSTART が floating のとき、かつそのときに限る」(floating iff floating)
-			// 旧実装は sameDateForm を使い utc⇔utc / zoned+tzid 完全一致まで要求していたが、これは過剰。
-			// 例えば `DTSTART;TZID=Asia/Tokyo:...`(zoned)に対し UTC 形式の RECURRENCE-ID を付ける実装は
-			// 現実に存在し §3.8.4.4 上は合法(どちらも非 floating)。それを sameDateForm が誤検知していた。
-			// よって「値型一致 + floating iff floating」だけを見る判定へ緩める。
-			const ridProp = firstProp(c, "RECURRENCE-ID");
-			if (ridProp !== undefined && start !== undefined) {
-				const rid = parseDateOrDateTime(ridProp);
-				const startDt = isCalDateTime(start);
-				const ridDt = isCalDateTime(rid);
-				if (startDt !== ridDt) {
-					// (1) 値型不一致。
-					add("I6", "RECURRENCE-ID value type must match DTSTART (DATE vs DATE-TIME) (§3.8.4.4)");
-				} else if (startDt && ridDt) {
-					// (2) 両方 DATE-TIME。floating iff floating を検査(utc/zoned の区別や tzid 一致は問わない)。
-					const startFloating = start.kind === "floating";
-					const ridFloating = rid.kind === "floating";
-					if (startFloating !== ridFloating) {
-						add("I6", "RECURRENCE-ID must be floating (local time) if and only if DTSTART is floating (§3.8.4.4)");
-					}
-				}
-			}
+			// RECURRENCE-ID の検証はここではなく ICalendarObject.validate が行う。§3.8.4.4 の比較相手は
+			// 「繰り返す側」(マスター)の DTSTART で、この VEVENT 単体からは見えないため。
 
 			// UNTIL の値型一致(§3.3.10 / §05 訂正4)の検証は、VEVENT / VTODO で完全に
 			// 共通なので validateRRule に切り出した(下部モジュールヘルパー参照)。
