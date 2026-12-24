@@ -193,6 +193,9 @@ extension TaskDocument {
 	public var title: String { value("SUMMARY").map(Self.unescape) ?? "" }
 	public var notes: String { value("DESCRIPTION").map(Self.unescape) ?? "" }
 	public var isCompleted: Bool { value("STATUS")?.uppercased() == "COMPLETED" }
+	/// 繰り返しは RRULE だけでなく、日付を並べる RDATE だけでも作れる(RFC 5545 §3.8.5.2)。
+	/// 1 回だけ変えた繰り返しは、同じ資源に複数の VTODO がある。
+	public var isRecurring: Bool { taskCount > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }
 	public var sortOrder: Int? { value("X-APPLE-SORT-ORDER").flatMap { Int($0) } }
 
 	public mutating func setTitle(_ title: String, now: Date) {
@@ -215,7 +218,7 @@ extension TaskDocument {
 
 	public mutating func setCompleted(_ completed: Bool, now: Date) throws {
 		guard completed != isCompleted else { return }
-		if completed, value("RRULE") != nil { throw TaskEditError.recurringCompletionUnsupported }
+		if completed, isRecurring { throw TaskEditError.recurringCompletionUnsupported }
 		replace(["STATUS"], with: [Line(completed ? "STATUS:COMPLETED" : "STATUS:NEEDS-ACTION")])
 		replace(["PERCENT-COMPLETE"], with: completed ? [Line("PERCENT-COMPLETE:100")] : [])
 		replace(["COMPLETED"], with: completed ? [Line("COMPLETED:\(Self.utc(now))")] : [])

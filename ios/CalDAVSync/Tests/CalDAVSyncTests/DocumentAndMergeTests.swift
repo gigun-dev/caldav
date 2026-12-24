@@ -40,8 +40,13 @@ import Testing
 		#expect(doc.sortOrder == 819_765_685)
 	}
 
-	@Test func `繰り返しは、残りの回を消さないよう完了を断る`() {
-		var doc = TaskDocument(ics("a", "SUMMARY:A", "RRULE:FREQ=DAILY"))
+	@Test(arguments: [
+		["RRULE:FREQ=DAILY"],
+		["DTSTART;VALUE=DATE:20270101", "RDATE;VALUE=DATE:20270105,20270109"],
+		["END:VTODO", "BEGIN:VTODO", "UID:a", "RECURRENCE-ID:20270101T000000Z", "SUMMARY:1 回だけ"],
+	])
+	func `繰り返しは、残りの回を消さないよう完了を断る`(_ lines: [String]) {
+		var doc = TaskDocument(ics("a", ["SUMMARY:A"] + lines))
 		#expect(throws: TaskEditError.recurringCompletionUnsupported) { try doc.setCompleted(true, now: now) }
 	}
 

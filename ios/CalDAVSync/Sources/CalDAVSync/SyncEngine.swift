@@ -59,6 +59,9 @@ public actor SyncEngine {
 			return failures.hrefs.isEmpty ? .finished : .retry(after: failures.after)
 		} catch let stop as Stop {
 			return stop.outcome
+		} catch is SyncProtocolError {
+			// 一部の項目だけサーバーが読めなかったときにも起きる。何も進めていないので、あとでやり直せる。
+			return .retry(after: nil)
 		}
 	}
 
@@ -76,7 +79,12 @@ public actor SyncEngine {
 	private func sendAll(except skipped: Set<String> = []) async throws -> Failures {
 		var failures = Failures()
 		for href in try await store.pendingHrefs(in: list) where !skipped.contains(href) {
-			if let after = try await sendItem(href) { failures.merge(Failures(hrefs: [href], after: after.seconds)) }
+			do {
+				if let after = try await sendItem(href) { failures.merge(Failures(hrefs: [href], after: after.seconds)) }
+			} catch is SyncProtocolError {
+				// この項目の取り直しだけが読めなかった。他の項目は送れるので止めない。
+				failures.merge(Failures(hrefs: [href]))
+			}
 		}
 		return failures
 	}
@@ -147,8 +155,13 @@ public actor SyncEngine {
 			var truncated = false
 			for response in status.responses {
 				if response.href == list { truncated = truncated || response.status == 507; continue }
-				if response.status == 404 { etags[response.href] = .some(nil) }
-				else if let etag = response.etag { etags[response.href] = etag }
+				if response.status == 404 { etags[response.href] = .some(nil); continue }
+				// 入れ子のコレクションはタスクではない。末尾の「/」で見分ける(RFC 4918 §5.2)。
+				if response.href.hasSuffix("/") { continue }
+				// 読めなかった項目を飛ばして token を進めると、その変更は二度と届かない。
+				// 全件の取り直しでは、一覧にない項目とみなして端末から消してしまう。
+				guard let etag = response.etag else { throw SyncProtocolError.incompleteResponse }
+				etags[response.href] = etag
 			}
 			// 続きがあると言いながら token が進まないなら、同じ応答を取り続けることになる。
 			if truncated, next == token { throw SyncProtocolError.incompleteResponse }
