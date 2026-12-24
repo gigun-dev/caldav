@@ -62,6 +62,8 @@ final class FakeServer: Sendable {
 		var revision = 0
 		var minimumToken = 0
 		var requests: [DAVRequest] = []
+		/// 項目の中のプロパティだけが 500 になる項目。
+		var unreadable: Set<String> = []
 	}
 	let state = Mutex(State())
 	private let fault: Mutex<@Sendable (DAVRequest) -> Fault> = Mutex { _ in .none }
@@ -142,6 +144,9 @@ final class FakeServer: Sendable {
 	private static func item(_ state: State, _ href: String, data: Bool) -> String {
 		guard let found = state.items[href] else {
 			return "<d:response><d:href>\(href)</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>"
+		}
+		if state.unreadable.contains(href) {
+			return "<d:response><d:href>\(href)</d:href><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:propstat></d:response>"
 		}
 		let text = found.text.replacing("&", with: "&amp;").replacing("<", with: "&lt;")
 		return "<d:response><d:href>\(href)</d:href><d:propstat><d:prop><d:getetag>\(found.etag)</d:getetag>"

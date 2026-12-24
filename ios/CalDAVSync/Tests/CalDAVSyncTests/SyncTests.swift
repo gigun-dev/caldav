@@ -174,6 +174,35 @@ private let original = ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION"
 		#expect(try await device.titles() == ["牛乳を買う"])
 	}
 
+	@Test(arguments: [false, true])
+	func `サーバーが読めなかった項目を、消えたとも変わっていないともみなさない`(_ full: Bool) async throws {
+		let server = FakeServer(), device = try await Device(server)
+		server.put(a, original)
+		_ = try await device.engine.sync()
+		server.put(a, ics("a", "SUMMARY:新しい題名"))
+		if full { server.expireTokens() }
+		server.state.withLock { _ = $0.unreadable.insert(a) }
+		#expect(try await device.engine.sync() == .retry(after: nil))
+		#expect(try await device.titles() == ["牛乳を買う"])
+		server.state.withLock { $0.unreadable = [] }
+		#expect(try await device.engine.sync() == .finished)
+		#expect(try await device.titles() == ["新しい題名"])
+	}
+
+	@Test func `衝突した項目を取り直せなくても、他の項目は送る`() async throws {
+		let server = FakeServer(), device = try await Device(server)
+		server.put(a, original)
+		_ = try await device.engine.sync()
+		server.put(a, ics("a", "SUMMARY:server"))
+		server.state.withLock { _ = $0.unreadable.insert(a) }
+		try await device.store.edit(a) { $0.setTitle("device", now: now) }
+		// 送る順は URL の順なので、後に来る名前にする。
+		let other = list + "z.ics"
+		try await device.store.restore(other, text: ics("z", "SUMMARY:other"), in: list)
+		#expect(try await device.engine.sync() == .retry(after: nil))
+		#expect(server.text(other) != nil)
+	}
+
 	@Test func `全件を取り直したとき、消えていた項目は端末からも消える`() async throws {
 		let server = FakeServer(), device = try await Device(server)
 		server.put(a, original)
