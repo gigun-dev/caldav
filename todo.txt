@@ -33,9 +33,9 @@
 (D) 2026-10-03 準備済みの専用リストと6つの試用シナリオでスマホの入力・確定・長文・完了表示を本人が評価し次の改善範囲を決める +cards @user see:docs/task-card-mobile-ux-review-2026-10-03.md id:0058
 2026-10-05 Cloudflare IssuesのCalDAV再発通知が既存メール宛先に届いたか本人が確認する（Cloudflare自動run成功済み、使いやすさ評価とは別） +observability @user see:docs/monitoring-follow-up-2026-10-03.md id:0062
 (D) 2026-10-05 MCPHost build 9のiPhoneインストールを本人確認済み。カード操作後に実端末spanを既存OTLPから読み戻す（公開後の照会は0件） +ios +observability @device @user dep:0067 see:docs/task-card-mobile-ux-review-2026-10-03.md id:0068
-(A) 2026-12-24 純正リマインダー一覧の追加・編集・完了・取り消し・並び順・編集中の同期を解析し実機と照合して仕様書にする +ios-client @device see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0069
-(B) 2026-12-24 直接同期の範囲(端末内保存・変更の待ち行列・競合・再送)を設計し実測した通信からテスト材料を作る +ios-client @unattended see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0070
+(B) 2026-12-24 直接同期の範囲(端末内保存・変更の待ち行列・競合・再送)を設計し実測した通信からテスト材料を作る +ios-client @unattended see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0070 see:docs/modeling/16-ios-client-reminder-list.md
 (B) 2026-12-24 iOS クライアントの置き場所(リポジトリ・公開範囲)と最低 iOS 版を決める +ios-client @user see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0071
 (C) 2026-12-24 カレンダーの日・週・月の表示と編集を解析し仕様書にする +ios-client @device see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0072
 (C) 2026-12-24 サーバーからリマインダーの URL を消したとき端末でも消える書き方を実測で決める +ios @device see:docs/modeling/06-ios-behavior-verification.md by:claude id:0073
 (C) 2026-12-24 繰り返しの本体だけを MCP で変えたとき古い例外の回が残る挙動の扱いを決める +caldav @unattended see:docs/modeling/12-vevent-agentic.md by:claude id:0074
+(C) 2026-12-24 並び順の値がないタスクを MCP の一覧で末尾に置く扱いを、純正と同じ作成日時の位置に揃えるか決める +todo see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0075
