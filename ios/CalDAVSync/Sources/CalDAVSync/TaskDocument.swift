@@ -1,0 +1,270 @@
+import Foundation
+
+/// 1 つの VTODO 資源の iCalendar 全文と、その部分的な書き換え。
+///
+/// 値の型(題名、期日…)に読み替えて組み立て直す作りにはしない。クライアントが知らない項目
+/// (Apple の独自項目、VALARM、VTIMEZONE)を落とすと、同じリストを使う純正の内容を壊すため。
+/// 行を元のまま持ち、変えた行だけを差し替える。
+public struct TaskDocument: Sendable {
+	struct Line: Sendable {
+		/// 折り返しを含む元の行。末尾の改行は含まない。
+		var raw: String
+		/// 折り返しを戻した行。比較と読み取りに使う。
+		var logical: String
+
+		init(raw: String, logical: String) {
+			self.raw = raw
+			self.logical = logical
+		}
+
+		init(_ logical: String) {
+			self.logical = logical
+			raw = Self.fold(logical)
+		}
+
+		var name: String {
+			String(logical.prefix { $0 != ":" && $0 != ";" }).uppercased()
+		}
+
+		/// パラメータの引用符の中にある「:」は区切りではない。
+		var value: String {
+			var quoted = false
+			for i in logical.indices {
+				if logical[i] == "\"" { quoted.toggle() }
+				if logical[i] == ":", !quoted { return String(logical[logical.index(after: i)...]) }
+			}
+			return ""
+		}
+
+		/// RFC 5545 §3.1: 1 行は改行を除いて 75 オクテットまで。文字の途中では折らない。
+		private static func fold(_ line: String) -> String {
+			var out = "", width = 0
+			for scalar in line.unicodeScalars {
+				let size = UTF8.width(scalar)
+				if width + size > 75 {
+					out += "\r\n "
+					width = 1
+				}
+				out.unicodeScalars.append(scalar)
+				width += size
+			}
+			return out
+		}
+	}
+
+	private(set) var lines: [Line]
+
+	public init(_ text: String) {
+		// Swift は "\r\n" を 1 文字として扱い、"\n" での分割に掛からない。UTF-8 の列で分ける。
+		var lines: [Line] = []
+		for piece in text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
+			let bytes = piece.last == UInt8(ascii: "\r") ? piece.dropLast() : piece
+			guard let first = bytes.first else { continue }
+			let line = String(decoding: bytes, as: UTF8.self)
+			if first == UInt8(ascii: " ") || first == UInt8(ascii: "\t"), !lines.isEmpty {
+				lines[lines.count - 1].raw += "\r\n" + line
+				lines[lines.count - 1].logical += line.dropFirst()
+			} else {
+				lines.append(Line(raw: line, logical: line))
+			}
+		}
+		self.lines = lines
+	}
+
+	/// 改行は必ず CRLF。XML の読み取りは CRLF を LF に変えるので、受け取り方で全文が変わらないように揃える。
+	public var text: String {
+		lines.map { $0.raw + "\r\n" }.joined()
+	}
+
+	var taskCount: Int { lines.count { $0.logical.uppercased() == "BEGIN:VTODO" } }
+
+	/// 最初の VTODO 直下の行の位置。VALARM など入れ子の中は含めない。
+	private var taskLineIndices: [Int] {
+		var found: [Int] = [], stack: [String] = []
+		for (i, line) in lines.enumerated() {
+			switch line.name {
+			case "BEGIN": stack.append(line.value.uppercased())
+			case "END":
+				if stack.popLast() == "VTODO" { return found }
+			default:
+				if stack.last == "VTODO" { found.append(i) }
+			}
+		}
+		return found
+	}
+
+	func properties(_ names: Set<String>) -> [String] {
+		taskLineIndices.map { lines[$0] }.filter { names.contains($0.name) }.map(\.logical)
+	}
+
+	func value(_ name: String) -> String? {
+		taskLineIndices.lazy.map { lines[$0] }.first { $0.name == name }?.value
+	}
+
+	/// `names` の行をすべて `new` に置き換える。元の位置に入れ、なければ VTODO の先頭側の末尾(入れ子の前)に足す。
+	mutating func replace(_ names: Set<String>, with new: [Line]) {
+		let task = taskLineIndices
+		let old = task.filter { names.contains(lines[$0].name) }
+		guard let anchor = old.first ?? insertionPoint(after: task) else { return }
+		for i in old.reversed() { lines.remove(at: i) }
+		lines.insert(contentsOf: new, at: anchor)
+	}
+
+	private func insertionPoint(after task: [Int]) -> Int? {
+		guard let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { return nil }
+		// 入れ子の前にある最後の行の次。VALARM の後ろに直下の項目がある文書でも、入れ子の中には入らない。
+		var i = begin + 1
+		while i < lines.count, lines[i].name != "BEGIN", lines[i].name != "END" { i += 1 }
+		return i
+	}
+
+	func taskLines(_ names: Set<String>) -> [Line] {
+		taskLineIndices.map { lines[$0] }.filter { names.contains($0.name) }
+	}
+
+	// MARK: 時間帯
+
+	private func timeZones() -> [String: [Line]] {
+		var zones: [String: [Line]] = [:], current: [Line] = []
+		for line in lines {
+			if line.logical.uppercased() == "BEGIN:VTIMEZONE" { current = [line]; continue }
+			guard !current.isEmpty else { continue }
+			current.append(line)
+			if line.logical.uppercased() == "END:VTIMEZONE" {
+				if let id = current.first(where: { $0.name == "TZID" })?.value { zones[id] = current }
+				current = []
+			}
+		}
+		return zones
+	}
+
+	/// 他の文書から日時を写したとき、その日時が指す VTIMEZONE も持ってくる。
+	/// ないと、受け取った側は TZID の意味を決められない。
+	mutating func addTimeZones(from other: TaskDocument, usedBy added: [Line]) {
+		let mine = timeZones(), theirs = other.timeZones()
+		for (id, zone) in theirs.sorted(by: { $0.key < $1.key }) where mine[id] == nil {
+			guard added.contains(where: { $0.logical.contains("TZID=\(id)") || $0.logical.contains("TZID=\"\(id)\"") }),
+				let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { continue }
+			lines.insert(contentsOf: zone, at: begin)
+		}
+	}
+}
+
+/// Swift の `==` は、合成済みと分解された文字(「が」の 2 通りの表し方)を等しいとみなす。
+/// サーバーに届いたか、変更があるかの判定に使うと、実際の違いを見落とす。
+func sameBytes(_ a: String, _ b: String) -> Bool {
+	a.utf8.elementsEqual(b.utf8)
+}
+
+func sameBytes(_ a: [String], _ b: [String]) -> Bool {
+	a.count == b.count && zip(a, b).allSatisfy { sameBytes($0, $1) }
+}
+
+// MARK: - 画面が使う読み書き
+
+public enum TaskEditError: Error, Equatable {
+	/// 繰り返しの完了は「次の回へ進める」処理が要る。未実装のまま STATUS だけ変えると、残りの回がすべて消える。
+	case recurringCompletionUnsupported
+}
+
+extension TaskDocument {
+	public static func new(uid: String, title: String, now: Date) -> TaskDocument {
+		let stamp = utc(now)
+		var doc = TaskDocument("""
+		BEGIN:VCALENDAR
+		VERSION:2.0
+		PRODID:-//gigun-dev//caldav ios//EN
+		BEGIN:VTODO
+		UID:\(uid)
+		DTSTAMP:\(stamp)
+		CREATED:\(stamp)
+		LAST-MODIFIED:\(stamp)
+		STATUS:NEEDS-ACTION
+		END:VTODO
+		END:VCALENDAR
+		""")
+		doc.setText("SUMMARY", title)
+		// 純正は 2001-01-01 からの秒数を並び順に使う(docs/modeling/16)。
+		doc.replace(["X-APPLE-SORT-ORDER"], with: [Line("X-APPLE-SORT-ORDER:\(Int(now.timeIntervalSinceReferenceDate))")])
+		return doc
+	}
+
+	public var uid: String { value("UID") ?? "" }
+	public var title: String { value("SUMMARY").map(Self.unescape) ?? "" }
+	public var notes: String { value("DESCRIPTION").map(Self.unescape) ?? "" }
+	public var isCompleted: Bool { value("STATUS")?.uppercased() == "COMPLETED" }
+	public var sortOrder: Int? { value("X-APPLE-SORT-ORDER").flatMap { Int($0) } }
+
+	public mutating func setTitle(_ title: String, now: Date) {
+		guard !sameBytes(title, self.title) else { return }
+		setText("SUMMARY", title)
+		touch(now)
+	}
+
+	public mutating func setNotes(_ notes: String, now: Date) {
+		guard !sameBytes(notes, self.notes) else { return }
+		setText("DESCRIPTION", notes)
+		touch(now)
+	}
+
+	public mutating func setSortOrder(_ order: Int, now: Date) {
+		guard order != sortOrder else { return }
+		replace(["X-APPLE-SORT-ORDER"], with: [Line("X-APPLE-SORT-ORDER:\(order)")])
+		touch(now)
+	}
+
+	public mutating func setCompleted(_ completed: Bool, now: Date) throws {
+		guard completed != isCompleted else { return }
+		if completed, value("RRULE") != nil { throw TaskEditError.recurringCompletionUnsupported }
+		replace(["STATUS"], with: [Line(completed ? "STATUS:COMPLETED" : "STATUS:NEEDS-ACTION")])
+		replace(["PERCENT-COMPLETE"], with: completed ? [Line("PERCENT-COMPLETE:100")] : [])
+		replace(["COMPLETED"], with: completed ? [Line("COMPLETED:\(Self.utc(now))")] : [])
+		touch(now)
+	}
+
+	private mutating func setText(_ name: String, _ text: String) {
+		replace([name], with: text.isEmpty ? [] : [Line("\(name):\(Self.escape(text))")])
+	}
+
+	private mutating func touch(_ now: Date) {
+		let stamp = Self.utc(now)
+		replace(["DTSTAMP"], with: [Line("DTSTAMP:\(stamp)")])
+		replace(["LAST-MODIFIED"], with: [Line("LAST-MODIFIED:\(stamp)")])
+	}
+
+	static func utc(_ date: Date) -> String {
+		let c = Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: date)
+		func two(_ n: Int?) -> String { let s = String(n ?? 0); return s.count < 2 ? "0" + s : s }
+		return "\(c.year ?? 0)\(two(c.month))\(two(c.day))T\(two(c.hour))\(two(c.minute))\(two(c.second))Z"
+	}
+
+	/// RFC 5545 §3.3.11
+	static func escape(_ text: String) -> String {
+		var out = ""
+		for s in text.replacing("\r\n", with: "\n").unicodeScalars {
+			switch s {
+			case "\\": out += "\\\\"
+			case ";": out += "\\;"
+			case ",": out += "\\,"
+			case "\n", "\r": out += "\\n"
+			default: out.unicodeScalars.append(s)
+			}
+		}
+		return out
+	}
+
+	static func unescape(_ value: String) -> String {
+		var out = String.UnicodeScalarView(), escaped = false
+		for s in value.unicodeScalars {
+			if escaped {
+				out.append(s == "n" || s == "N" ? "\n" : s)
+				escaped = false
+			} else if s == "\\" {
+				escaped = true
+			} else {
+				out.append(s)
+			}
+		}
+		return String(out)
+	}
+}

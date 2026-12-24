@@ -105,15 +105,20 @@
 			}
 		},
 		{
-			"note": "取り直すと、送った内容とバイト単位で同じ。成功とみなす",
+			"note": "取り直すと、送った内容と同じ。成功とみなす",
 			"request": {
-				"method": "GET",
-				"path": "/dav/calendars/u/tasks/a.ics"
+				"method": "REPORT",
+				"path": "/dav/calendars/u/tasks/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>/dav/calendars/u/tasks/a.ics</d:href></c:calendar-multiget>"
 			},
 			"response": {
-				"status": 200,
-				"etag": "\"928462ee351751490fe0d22298d53756832ab1fcc61d6879c6d5e0ddb27ac7b2\"",
-				"body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/calendars/u/tasks/a.ics</d:href><d:propstat><d:prop><d:getetag>&quot;928462ee351751490fe0d22298d53756832ab1fcc61d6879c6d5e0ddb27ac7b2&quot;</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
 			}
 		}
 	],
@@ -189,13 +194,18 @@
 		{
 			"note": "今の内容を取る",
 			"request": {
-				"method": "GET",
-				"path": "/dav/calendars/u/tasks/a.ics"
+				"method": "REPORT",
+				"path": "/dav/calendars/u/tasks/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>/dav/calendars/u/tasks/a.ics</d:href></c:calendar-multiget>"
 			},
 			"response": {
-				"status": 200,
-				"etag": "\"9e034d8faf4ea608275cca785f469b4b8a6b59624f148524093f774d56422456\"",
-				"body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nDESCRIPTION:低脂肪\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/calendars/u/tasks/a.ics</d:href><d:propstat><d:prop><d:getetag>&quot;9e034d8faf4ea608275cca785f469b4b8a6b59624f148524093f774d56422456&quot;</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nDESCRIPTION:低脂肪\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
 			}
 		},
 		{
@@ -284,15 +294,20 @@
 			}
 		},
 		{
-			"note": "取り直すと 404。削除されたと分かる",
+			"note": "取り直すと項目が 404。削除されたと分かる",
 			"request": {
-				"method": "GET",
-				"path": "/dav/calendars/u/tasks/a.ics"
+				"method": "REPORT",
+				"path": "/dav/calendars/u/tasks/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>/dav/calendars/u/tasks/a.ics</d:href></c:calendar-multiget>"
 			},
 			"response": {
-				"status": 404,
+				"status": 207,
 				"etag": null,
-				"body": "Not Found"
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/calendars/u/tasks/a.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response></d:multistatus>"
 			}
 		},
 		{
@@ -383,13 +398,18 @@
 		{
 			"note": "今の内容を取る。並び順しか変わっていないので、そのまま削除する",
 			"request": {
-				"method": "GET",
-				"path": "/dav/calendars/u/tasks/a.ics"
+				"method": "REPORT",
+				"path": "/dav/calendars/u/tasks/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>/dav/calendars/u/tasks/a.ics</d:href></c:calendar-multiget>"
 			},
 			"response": {
-				"status": 200,
-				"etag": "\"8d57deee5869ae67e4700a8de700d69e96ba601c3331c0bfde1cf7a508559ede\"",
-				"body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nSTATUS:NEEDS-ACTION\r\nX-APPLE-SORT-ORDER:5\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/calendars/u/tasks/a.ics</d:href><d:propstat><d:prop><d:getetag>&quot;8d57deee5869ae67e4700a8de700d69e96ba601c3331c0bfde1cf7a508559ede&quot;</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//caldav//client-sync//EN\r\nBEGIN:VTODO\r\nUID:a\r\nDTSTAMP:20261224T000000Z\r\nSUMMARY:牛乳を買う\r\nSTATUS:NEEDS-ACTION\r\nX-APPLE-SORT-ORDER:5\r\nEND:VTODO\r\nEND:VCALENDAR\r\n</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
 			}
 		},
 		{

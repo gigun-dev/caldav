@@ -39,6 +39,10 @@ const syncBody = (token: string) =>
 const multigetBody = (...hrefs: string[]) =>
 	`<?xml version="1.0" encoding="UTF-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs.map((h) => `<d:href>${h}</d:href>`).join("")}</c:calendar-multiget>`;
 
+// 取り直しに GET を使わないのは、途中の圧縮が ETag ヘッダーを弱い形(W/)に変えると If-Match に使えなくなるため。
+// 本文の中の ETag なら変わらない。XML の実体参照で書かれているので、読むときに戻す。
+const etagIn = (body: string) => /<d:getetag>([^<]+)<\/d:getetag>/.exec(body)?.[1]?.replaceAll("&quot;", '"') ?? "";
+
 /** 1 つの場面を実行し、送った順に記録する。 */
 class Recorder {
 	readonly exchanges: Exchange[] = [];
@@ -67,7 +71,6 @@ class Recorder {
 		return this.send(note, { method: "REPORT", path: LIST, headers: { "content-type": "application/xml; charset=utf-8", depth: "0" }, body: multigetBody(...names.map((n) => LIST + n)) });
 	}
 
-	get(note: string, name: string) { return this.send(note, { method: "GET", path: LIST + name }); }
 	delete(note: string, name: string, etag: string) { return this.send(note, { method: "DELETE", path: LIST + name, headers: { "if-match": etag } }); }
 }
 
@@ -87,9 +90,9 @@ const SCENARIOS: Record<string, (r: Recorder) => Promise<void>> = {
 		expect(created.status).toBe(201);
 		const again = await r.put("同じ内容で送り直すと 412", "a.ics", A, CREATE);
 		expect(again.status).toBe(412);
-		const got = await r.get("取り直すと、送った内容とバイト単位で同じ。成功とみなす", "a.ics");
-		expect(got.body).toBe(A);
-		expect(got.etag).toBe(created.etag);
+		const got = await r.multiget("取り直すと、送った内容と同じ。成功とみなす", "a.ics");
+		expect(got.body).toContain(A);
+		expect(etagIn(got.body)).toBe(created.etag!);
 	},
 	"端末とサーバーで別の項目を変えた": async (r) => {
 		const base = await r.put("(準備)両方が知っている内容", "a.ics", A, CREATE);
@@ -97,19 +100,18 @@ const SCENARIOS: Record<string, (r: Recorder) => Promise<void>> = {
 		await r.put("(準備)別の端末がメモを足す", "a.ics", ics("a", "SUMMARY:牛乳を買う", "DESCRIPTION:低脂肪", "STATUS:NEEDS-ACTION"), { "if-match": base.etag! });
 		const stale = await r.put("端末は題名を変えて送る。ETag が古いので 412", "a.ics", ics("a", "SUMMARY:豆乳を買う", "STATUS:NEEDS-ACTION"), { "if-match": base.etag! });
 		expect(stale.status).toBe(412);
-		const remote = await r.get("今の内容を取る", "a.ics");
-		const merged = await r.put("合わせた内容を新しい ETag で送る", "a.ics", ics("a", "SUMMARY:豆乳を買う", "DESCRIPTION:低脂肪", "STATUS:NEEDS-ACTION"), { "if-match": remote.etag! });
+		const remote = await r.multiget("今の内容を取る", "a.ics");
+		const merged = await r.put("合わせた内容を新しい ETag で送る", "a.ics", ics("a", "SUMMARY:豆乳を買う", "DESCRIPTION:低脂肪", "STATUS:NEEDS-ACTION"), { "if-match": etagIn(remote.body) });
 		expect(merged.status).toBe(204);
 		const after = await r.sync("自分の変更も返る。ETag が手元と同じなので取り直さない", token);
-		// 実装は ETag を XML の実体参照で書くので、比較のときだけ戻す。
-		expect(after.body.replaceAll("&quot;", '"')).toContain(merged.etag!);
+		expect(etagIn(after.body)).toBe(merged.etag!);
 	},
 	"端末で編集した項目が、サーバーで消えていた": async (r) => {
 		const base = await r.put("(準備)両方が知っている内容", "a.ics", A, CREATE);
 		await r.delete("(準備)別の端末が削除する", "a.ics", base.etag!);
 		const edited = ics("a", "SUMMARY:豆乳を買う", "STATUS:NEEDS-ACTION");
 		expect((await r.put("編集を送ると 412", "a.ics", edited, { "if-match": base.etag! })).status).toBe(412);
-		expect((await r.get("取り直すと 404。削除されたと分かる", "a.ics")).status).toBe(404);
+		expect((await r.multiget("取り直すと項目が 404。削除されたと分かる", "a.ics")).body).toContain("404 Not Found");
 		expect((await r.put("同じ URL に新規として作り直す", "a.ics", edited, CREATE)).status).toBe(201);
 	},
 	"削除": async (r) => {
@@ -117,7 +119,7 @@ const SCENARIOS: Record<string, (r: Recorder) => Promise<void>> = {
 		const { token } = await r.sync("(準備)token", "");
 		const moved = await r.put("(準備)別の端末が並び順だけ変える", "a.ics", ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION", "X-APPLE-SORT-ORDER:5"), { "if-match": base.etag! });
 		expect((await r.delete("古い ETag では 412", "a.ics", base.etag!)).status).toBe(412);
-		await r.get("今の内容を取る。並び順しか変わっていないので、そのまま削除する", "a.ics");
+		await r.multiget("今の内容を取る。並び順しか変わっていないので、そのまま削除する", "a.ics");
 		expect((await r.delete("新しい ETag で削除", "a.ics", moved.etag!)).status).toBe(204);
 		expect((await r.delete("応答が届かず送り直すと 404。削除済みとみなす", "a.ics", moved.etag!)).status).toBe(404);
 		await r.sync("削除は 404 の項目として返る", token);
