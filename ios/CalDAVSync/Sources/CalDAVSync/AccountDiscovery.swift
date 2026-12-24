@@ -65,29 +65,32 @@ public struct AccountDiscovery: Sendable {
 
 	public func run() async throws(AccountSetupError) -> DiscoveredAccount {
 		let principal = try await findPrincipal()
-		guard let home = try await read(principal, depth: "0", "<c:calendar-home-set/>")?.responses.first?.properties.home else { throw .notCalDAV }
-		guard let status = try await listing(home) else { throw .notCalDAV }
+		guard let home = try await read(principal, depth: "0", "<c:calendar-home-set/>")?.status.responses.first?.properties.home else { throw .notCalDAV }
+		guard let (home, status) = try await listing(home) else { throw .notCalDAV }
 		return DiscoveredAccount(home: home, lists: status.taskLists)
 	}
+
+	/// `path` は転送をたどり終えた場所。同期は転送に従わないので、こちらを覚える。
+	private typealias Found = (path: String, status: Multistatus)
 
 	private func findPrincipal() async throws(AccountSetupError) -> String {
 		// 利用者が入れたパスが違っていても、決まった場所から見つかることがある。
 		for start in [address.start, ServerAddress.wellKnown, "/"] {
-			if let found = try await read(start, depth: "0", "<d:current-user-principal/>")?.responses.first?.properties.principal { return found }
+			if let found = try await read(start, depth: "0", "<d:current-user-principal/>")?.status.responses.first?.properties.principal { return found }
 		}
 		throw .notCalDAV
 	}
 
-	private func listing(_ home: String) async throws(AccountSetupError) -> Multistatus? {
+	private func listing(_ home: String) async throws(AccountSetupError) -> Found? {
 		try await follow(home) { try await client.lists(in: $0) }
 	}
 
-	private func read(_ path: String, depth: String, _ properties: String) async throws(AccountSetupError) -> Multistatus? {
+	private func read(_ path: String, depth: String, _ properties: String) async throws(AccountSetupError) -> Found? {
 		try await follow(path) { try await client.propfind($0, depth: depth, properties) }
 	}
 
 	/// nil は「ここには CalDAV がない」。通信の層は転送に従わないので、相手を確かめながらここで進める。
-	private func follow(_ start: String, _ send: (String) async throws -> DAVResponse) async throws(AccountSetupError) -> Multistatus? {
+	private func follow(_ start: String, _ send: (String) async throws -> DAVResponse) async throws(AccountSetupError) -> Found? {
 		var path = start
 		for _ in 0 ..< 5 {
 			let response: DAVResponse
@@ -95,7 +98,7 @@ public struct AccountDiscovery: Sendable {
 			switch response.status {
 			case 207:
 				guard let status = try? Multistatus(response.body) else { return nil }
-				return status
+				return (path, status)
 			case 401: throw .wrongCredentials
 			case 301, 302, 303, 307, 308:
 				guard let location = response.headers["location"], let base = URL(string: path, relativeTo: address.origin),
@@ -124,14 +127,19 @@ private extension URL {
 	}
 }
 
+extension Multistatus.Response {
+	/// 末尾の「/」はサーバーによって付いたり付かなかったりするので、付ける形に揃える。
+	var collectionHref: String { href.hasSuffix("/") ? href : href + "/" }
+}
+
 extension Multistatus {
 	/// タスクを置けるリストだけ。
 	var taskLists: [TaskList] {
 		responses.compactMap { response in
 			let p = response.properties
 			// この項目がなければ、どの種類も置ける(RFC 4791 §5.2.3)。
-			guard p.isCalendar, p.components?.contains("VTODO") ?? true else { return nil }
-			let href = response.href.hasSuffix("/") ? response.href : response.href + "/"
+			guard !response.isKindUnknown, p.isCalendar, p.components?.contains("VTODO") ?? true else { return nil }
+			let href = response.collectionHref
 			let fallback = href.split(separator: "/").last.map(String.init) ?? href
 			let name = p.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? fallback.removingPercentEncoding ?? fallback
 			// 権限を返さないサーバーでは、書けるとみなす。書けなければ保存のときに拒否され、内容は端末に残る。

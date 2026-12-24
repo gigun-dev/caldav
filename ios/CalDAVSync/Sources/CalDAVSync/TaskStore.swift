@@ -239,7 +239,8 @@ public actor TaskStore {
 	}
 
 	/// サーバーの一覧に合わせる。消えたリストは端末からも消すが、送っていない変更があれば残す。
-	func replaceLists(_ remote: [TaskList]) throws {
+	/// `unknown` は、今回は読めなかったもの。消えたとはみなさず、そのまま残す。
+	func replaceLists(_ remote: [TaskList], unknown: Set<String> = []) throws {
 		try db.transaction {
 			for list in remote {
 				try db.run("""
@@ -248,7 +249,7 @@ public actor TaskStore {
 					position = excluded.position, writable = excluded.writable, missing = 0
 				""", [.text(list.href), .text(list.name), .text(list.color), list.order.map { .int($0) } ?? .text(nil), .int(list.isWritable ? 1 : 0)])
 			}
-			let present = Set(remote.map(\.href))
+			let present = Set(remote.map(\.href)).union(unknown)
 			for list in try lists() where !present.contains(list.href) {
 				let unsent = try allItems(in: list.href).contains { $0.isEdited || $0.outgoing != nil }
 				try db.run(unsent ? "UPDATE lists SET missing = 1 WHERE href = ?" : "DELETE FROM lists WHERE href = ?", [.text(list.href)])

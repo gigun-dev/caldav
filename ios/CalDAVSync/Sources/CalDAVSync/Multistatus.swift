@@ -8,6 +8,14 @@ struct Multistatus: Sendable {
 		var status: Int?
 		/// 状態が 200 の propstat にあったものだけ。読めなかったプロパティは nil のまま。
 		var properties = Properties()
+		/// 種類を確かめるプロパティを、サーバーが一時的に返せなかった。
+		fileprivate var failedToReadKind = false
+
+		/// リストかどうかを判断できない。「リストではない」と混同すると、端末のリストを消してしまう。
+		var isKindUnknown: Bool {
+			if status == 404 { return false }
+			return !properties.hasResourceType || failedToReadKind
+		}
 	}
 
 	struct Properties: Sendable {
@@ -15,6 +23,7 @@ struct Multistatus: Sendable {
 		var calendarData: String?
 		var principal: String?
 		var home: String?
+		var hasResourceType = false
 		var isCalendar = false
 		var displayName: String?
 		var components: Set<String>?
@@ -29,6 +38,7 @@ struct Multistatus: Sendable {
 			calendarData = other.calendarData ?? calendarData
 			principal = other.principal ?? principal
 			home = other.home ?? home
+			hasResourceType = hasResourceType || other.hasResourceType
 			isCalendar = isCalendar || other.isCalendar
 			displayName = other.displayName ?? displayName
 			components = other.components ?? components
@@ -77,6 +87,7 @@ struct Multistatus: Sendable {
 			switch key {
 			case "D:response": response = Response()
 			case "D:propstat": (found, propStatus) = (Properties(), nil)
+			case "D:resourcetype": found.hasResourceType = true
 			case "C:calendar" where parent == "D:resourcetype": found.isCalendar = true
 			case "C:supported-calendar-component-set": found.components = []
 			case "C:comp" where parent == "C:supported-calendar-component-set":
@@ -107,6 +118,8 @@ struct Multistatus: Sendable {
 			case ("D:prop", "A:calendar-color"): found.color = trimmed
 			case ("D:prop", "A:calendar-order"): found.order = Int(trimmed)
 			case (_, "D:propstat") where propStatus == 200: response.properties.merge(found)
+			// 404 は「このプロパティはない」という正しい答えなので、失敗に数えない。
+			case (_, "D:propstat") where propStatus != 404 && (found.hasResourceType || found.components != nil): response.failedToReadKind = true
 			case (_, "D:response"): result.responses.append(response)
 			case ("D:multistatus", "D:sync-token"): result.syncToken = trimmed
 			default: break
