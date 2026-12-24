@@ -114,7 +114,7 @@ public actor SyncEngine {
 			case 404: throw Stop(outcome: .listMissing)
 			case 412:
 				try await store.reconcile(href, with: try await fetch(href))
-			case let status where isTemporary(status): return RetryLater(seconds: retryAfter(response))
+			case let status where isTemporary(status): return RetryLater(seconds: response.retryAfter)
 			default:
 				try await store.rejectSending(href, status: response.status)
 				return nil
@@ -154,13 +154,14 @@ public actor SyncEngine {
 			guard let next = status.syncToken, !next.isEmpty else { throw SyncProtocolError.incompleteResponse }
 			var truncated = false
 			for response in status.responses {
-				if response.href == list { truncated = truncated || response.status == 507; continue }
+				// リスト自身を末尾の「/」なしで返すサーバーもある。
+				if response.href == list || response.href + "/" == list { truncated = truncated || response.status == 507; continue }
 				if response.status == 404 { etags[response.href] = .some(nil); continue }
 				// 入れ子のコレクションはタスクではない。末尾の「/」で見分ける(RFC 4918 §5.2)。
 				if response.href.hasSuffix("/") { continue }
 				// 読めなかった項目を飛ばして token を進めると、その変更は二度と届かない。
 				// 全件の取り直しでは、一覧にない項目とみなして端末から消してしまう。
-				guard let etag = response.etag else { throw SyncProtocolError.incompleteResponse }
+				guard let etag = response.properties.etag else { throw SyncProtocolError.incompleteResponse }
 				etags[response.href] = etag
 			}
 			// 続きがあると言いながら token が進まないなら、同じ応答を取り続けることになる。
@@ -187,7 +188,7 @@ public actor SyncEngine {
 			// 一部が欠けたまま token を進めると、その項目は次の変更まで届かない。全体をやり直す。
 			guard let response = byHref[href] else { throw SyncProtocolError.incompleteResponse }
 			if response.status == 404 { return .removed(href: href) }
-			guard let etag = response.etag, let text = response.calendarData else { throw SyncProtocolError.incompleteResponse }
+			guard let etag = response.properties.etag, let text = response.properties.calendarData else { throw SyncProtocolError.incompleteResponse }
 			return .changed(href: href, ServerCopy(text: text, etag: etag))
 		}
 	}
@@ -197,7 +198,7 @@ public actor SyncEngine {
 		case 207: return try Multistatus(response.body)
 		case 403 where String(decoding: response.body, as: UTF8.self).contains("valid-sync-token"): throw InvalidToken()
 		case 404: throw Stop(outcome: .listMissing)
-		default: throw Stop(outcome: .retry(after: retryAfter(response)))
+		default: throw Stop(outcome: .retry(after: response.retryAfter))
 		}
 	}
 
@@ -216,9 +217,5 @@ public actor SyncEngine {
 	/// 弱い ETag は内容の一致を保証しないので、If-Match に使えない(RFC 9110 §13.1.1)。
 	private func strongETag(_ response: DAVResponse) -> String? {
 		response.headers["etag"].flatMap { $0.isEmpty || $0.hasPrefix("W/") ? nil : $0 }
-	}
-
-	private func retryAfter(_ response: DAVResponse) -> TimeInterval? {
-		response.headers["retry-after"].flatMap(TimeInterval.init)
 	}
 }

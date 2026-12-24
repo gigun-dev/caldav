@@ -1,4 +1,75 @@
 {
+	"アカウントの追加": [
+		{
+			"note": "RFC 6764 の入口。転送される",
+			"request": {
+				"method": "PROPFIND",
+				"path": "/.well-known/caldav",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:current-user-principal/></d:prop></d:propfind>"
+			},
+			"response": {
+				"status": 301,
+				"etag": null,
+				"location": "/dav/",
+				"body": ""
+			}
+		},
+		{
+			"note": "利用者の URL を得る",
+			"request": {
+				"method": "PROPFIND",
+				"path": "/dav/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:current-user-principal/></d:prop></d:propfind>"
+			},
+			"response": {
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/dav/principals/u/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+			}
+		},
+		{
+			"note": "リストの置き場所を得る",
+			"request": {
+				"method": "PROPFIND",
+				"path": "/dav/principals/u/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "0"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><c:calendar-home-set/></d:prop></d:propfind>"
+			},
+			"response": {
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/principals/u/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/dav/calendars/u/</d:href></c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+			}
+		},
+		{
+			"note": "リストの一覧を得る",
+			"request": {
+				"method": "PROPFIND",
+				"path": "/dav/calendars/u/",
+				"headers": {
+					"content-type": "application/xml; charset=utf-8",
+					"depth": "1"
+				},
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:sync-token/><a:calendar-color/><a:calendar-order/></d:prop></d:propfind>"
+			},
+			"response": {
+				"status": 207,
+				"etag": null,
+				"body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\"><d:response><d:href>/dav/calendars/u/</d:href><d:propstat><d:prop><d:displayname>u Calendars</d:displayname><d:resourcetype><d:collection/></d:resourcetype><d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege><d:privilege><d:bind/></d:privilege><d:privilege><d:unbind/></d:privilege></d:current-user-privilege-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><c:supported-calendar-component-set/><d:sync-token/><ical:calendar-color/><ical:calendar-order/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response><d:response><d:href>/dav/calendars/u/calendar/</d:href><d:propstat><d:prop><d:displayname>Calendar</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set><d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege><d:privilege><d:write-content/></d:privilege><d:privilege><d:bind/></d:privilege><d:privilege><d:unbind/></d:privilege></d:current-user-privilege-set><d:sync-token>https://caldav.test/dav/calendars/u/calendar/ns/sync/0</d:sync-token></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><ical:calendar-color/><ical:calendar-order/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response><d:response><d:href>/dav/calendars/u/tasks/</d:href><d:propstat><d:prop><d:displayname>Tasks</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set><d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege><d:privilege><d:write-content/></d:privilege><d:privilege><d:bind/></d:privilege><d:privilege><d:unbind/></d:privilege></d:current-user-privilege-set><d:sync-token>https://caldav.test/dav/calendars/u/tasks/ns/sync/0</d:sync-token></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><ical:calendar-color/><ical:calendar-order/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"
+			}
+		}
+	],
 	"最初の取得と、続きの取得": [
 		{
 			"note": "(準備)別の端末が作る",

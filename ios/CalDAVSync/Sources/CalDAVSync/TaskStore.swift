@@ -75,7 +75,20 @@ public enum RemoteChange: Sendable {
 
 public enum StoreError: Error { case itemNotFound(String), unsupportedVersion(Int) }
 
-/// 端末の中の保存先。公開するメソッドは 1 つが 1 トランザクションで、途中で終了しても半端な状態を残さない。
+public struct TaskList: Equatable, Sendable, Identifiable {
+	public var id: String { href }
+	public var href: String
+	public var name: String
+	/// サーバーの書き方のまま(`#RRGGBB` か `#RRGGBBAA`)。
+	public var color: String?
+	public var order: Int?
+	public var isWritable = true
+	/// サーバーから消えたが、送っていない変更があるので残している。
+	public internal(set) var isMissing = false
+}
+
+/// 端末の中の保存先。アカウントごとに別のファイルにする。アカウントを消すときはファイルを消せば済み、
+/// 別のサーバーの同じパスとも混ざらない。公開するメソッドは 1 つが 1 トランザクションで、途中で終了しても半端な状態を残さない。
 /// メソッドを async にしないのは、途中で中断して別の編集が割り込むのを防ぐため。
 public actor TaskStore {
 	private let db: Database
@@ -93,7 +106,13 @@ public actor TaskStore {
 		case 0:
 			try db.transaction {
 				try db.execute("""
-				CREATE TABLE lists (href TEXT PRIMARY KEY, sync_token TEXT) STRICT;
+				CREATE TABLE lists (
+					href TEXT PRIMARY KEY, sync_token TEXT,
+					name TEXT NOT NULL DEFAULT '', color TEXT, position INTEGER,
+					writable INTEGER NOT NULL DEFAULT 1, missing INTEGER NOT NULL DEFAULT 0
+				) STRICT;
+				CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 1), failing_since INTEGER) STRICT;
+				INSERT INTO account (id) VALUES (1);
 				CREATE TABLE items (
 					href TEXT PRIMARY KEY,
 					list TEXT NOT NULL REFERENCES lists(href) ON DELETE CASCADE,
@@ -121,6 +140,19 @@ public actor TaskStore {
 
 	public func addList(_ href: String) throws {
 		try db.run("INSERT OR IGNORE INTO lists (href) VALUES (?)", [.text(href)])
+	}
+
+	public func lists() throws -> [TaskList] {
+		try db.query("SELECT href, name, color, position, writable, missing FROM lists ORDER BY position IS NULL, position, name, href") {
+			TaskList(href: $0.text(0) ?? "", name: $0.text(1) ?? "", color: $0.text(2), order: $0.text(3).flatMap { Int($0) },
+				isWritable: $0.int(4) != 0, isMissing: $0.int(5) != 0)
+		}
+	}
+
+	/// 送れない状態が 1 日を超えたか。再送を待っている間は知らせず、これが真になったら画面で知らせる。
+	public func isOverdue(now: Date) throws -> Bool {
+		guard let since = try failingSince() else { return false }
+		return now.timeIntervalSince(since) > 86400
 	}
 
 	/// 削除した項目は含まない。
@@ -195,6 +227,34 @@ public actor TaskStore {
 	}
 
 	// MARK: 同期から
+
+	func recordOutcome(failed: Bool, now: Date) throws {
+		// 続けて失敗している間は、最初の時刻を保つ。
+		try db.run(failed ? "UPDATE account SET failing_since = coalesce(failing_since, ?)" : "UPDATE account SET failing_since = NULL",
+			failed ? [.int(Int(now.timeIntervalSince1970))] : [])
+	}
+
+	private func failingSince() throws -> Date? {
+		try db.query("SELECT failing_since FROM account") { $0.text(0) }.first?.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+	}
+
+	/// サーバーの一覧に合わせる。消えたリストは端末からも消すが、送っていない変更があれば残す。
+	func replaceLists(_ remote: [TaskList]) throws {
+		try db.transaction {
+			for list in remote {
+				try db.run("""
+				INSERT INTO lists (href, name, color, position, writable) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(href) DO UPDATE SET name = excluded.name, color = excluded.color,
+					position = excluded.position, writable = excluded.writable, missing = 0
+				""", [.text(list.href), .text(list.name), .text(list.color), list.order.map { .int($0) } ?? .text(nil), .int(list.isWritable ? 1 : 0)])
+			}
+			let present = Set(remote.map(\.href))
+			for list in try lists() where !present.contains(list.href) {
+				let unsent = try allItems(in: list.href).contains { $0.isEdited || $0.outgoing != nil }
+				try db.run(unsent ? "UPDATE lists SET missing = 1 WHERE href = ?" : "DELETE FROM lists WHERE href = ?", [.text(list.href)])
+			}
+		}
+	}
 
 	func pendingHrefs(in list: String) throws -> [String] {
 		try allItems(in: list).filter(\.needsSending).map(\.href)

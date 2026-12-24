@@ -22,6 +22,11 @@ public struct DAVResponse: Sendable {
 	}
 }
 
+extension DAVResponse {
+	/// 秒数の形だけを読む。日時の形は端末の時計のずれに左右されるので、指定なしとして扱う。
+	var retryAfter: TimeInterval? { headers["retry-after"].flatMap(TimeInterval.init) }
+}
+
 /// 通信の差し替え口。応答が得られなかったときだけ throw する(4xx や 5xx は応答として返す)。
 /// 認証はここより外側の都合なので、同期の本体は認証方式を知らない。
 public protocol Transport: Sendable {
@@ -36,8 +41,17 @@ public struct URLSessionTransport: Transport {
 	/// `authorization` は Authorization ヘッダーの値。要求のたびに呼ぶので、Keychain から読むこと。
 	/// `origin` は https に限る。Basic はパスワードをほぼそのまま送るため。例外は、外へ出ない自分自身(開発とテスト用)。
 	public init?(origin: URL, authorization: @escaping @Sendable () async throws -> String) {
+		guard Self.isAllowed(origin) else { return nil }
+		self.init(allowed: origin, authorization: authorization)
+	}
+
+	static func isAllowed(_ origin: URL) -> Bool {
 		let isLoopback = ["127.0.0.1", "localhost"].contains(origin.host())
-		guard origin.scheme?.lowercased() == "https" || (origin.scheme?.lowercased() == "http" && isLoopback) else { return nil }
+		return origin.scheme?.lowercased() == "https" || (origin.scheme?.lowercased() == "http" && isLoopback)
+	}
+
+	/// `isAllowed` を確かめた相手だけに使う。
+	init(allowed origin: URL, authorization: @escaping @Sendable () async throws -> String) {
 		self.origin = origin
 		self.authorization = authorization
 		let configuration = URLSessionConfiguration.ephemeral

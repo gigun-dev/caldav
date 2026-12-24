@@ -37,7 +37,6 @@
 (C) 2026-12-24 サーバーからリマインダーの URL を消したとき端末でも消える書き方を実測で決める +ios @device see:docs/modeling/06-ios-behavior-verification.md by:claude id:0073
 (C) 2026-12-24 繰り返しの本体だけを MCP で変えたとき古い例外の回が残る挙動の扱いを決める +caldav @unattended see:docs/modeling/12-vevent-agentic.md by:claude id:0074
 (C) 2026-12-24 並び順の値がないタスクを MCP の一覧で末尾に置く扱いを、純正と同じ作成日時の位置に揃えるか決める +todo see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0075
-(B) 2026-12-24 リマインダー一覧の画面を作り純正と見比べる +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude dep:0076,0079 id:0077
+(B) 2026-12-24 リマインダー一覧の画面を作り純正と見比べる(Keychain の読み書きも確かめる) +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude dep:0076,0079 id:0077
 (B) 2026-12-24 ios/ だけの変更で本番が再配備されないよう Workers Builds の監視対象を決める +ios-client @user see:docs/modeling/17-ios-client-sync.md by:claude id:0078
-(B) 2026-12-24 クライアントのアカウント追加(サーバーの探索・リストの一覧・Keychain)と、再送の間隔を作る +ios-client @unattended see:docs/modeling/17-ios-client-sync.md by:claude id:0079
 (C) 2026-12-24 クライアントで繰り返しタスクを完了したとき次の回へ進める(今は断る) +ios-client @unattended see:docs/modeling/17-ios-client-sync.md by:claude id:0080

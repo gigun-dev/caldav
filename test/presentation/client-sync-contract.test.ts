@@ -28,7 +28,7 @@ const ENV = { DB: {}, CALDAV_USERNAME: "u", CALDAV_PASSWORD: "p", PROXY_SHARED_S
 
 // 通信例に認証情報は残さない(検証用の値でも、材料を写した先で本物と見分けられないため)。
 type Req = { method: string; path: string; headers?: Record<string, string>; body?: string };
-type Exchange = { note: string; request: Req; response: { status: number; etag: string | null; body: string } };
+type Exchange = { note: string; request: Req; response: { status: number; etag: string | null; location?: string; body: string } };
 
 const ics = (uid: string, ...lines: string[]) =>
 	["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//client-sync//EN", "BEGIN:VTODO", `UID:${uid}`,
@@ -36,6 +36,8 @@ const ics = (uid: string, ...lines: string[]) =>
 
 const syncBody = (token: string) =>
 	`<?xml version="1.0" encoding="UTF-8"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${token}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`;
+const propfindBody = (props: string) =>
+	`<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>${props}</d:prop></d:propfind>`;
 const multigetBody = (...hrefs: string[]) =>
 	`<?xml version="1.0" encoding="UTF-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs.map((h) => `<d:href>${h}</d:href>`).join("")}</c:calendar-multiget>`;
 
@@ -53,7 +55,8 @@ class Recorder {
 			headers: { ...request.headers, authorization: `Basic ${btoa(`u:${password}`)}` },
 			body: request.body,
 		}), ENV as never, { waitUntil() {}, passThroughOnException() {} } as never);
-		const response = { status: res.status, etag: res.headers.get("etag"), body: await res.text() };
+		const location = res.headers.get("location");
+		const response = { status: res.status, etag: res.headers.get("etag"), ...(location ? { location } : {}), body: await res.text() };
 		this.exchanges.push({ note, request, response });
 		return response;
 	}
@@ -71,6 +74,9 @@ class Recorder {
 		return this.send(note, { method: "REPORT", path: LIST, headers: { "content-type": "application/xml; charset=utf-8", depth: "0" }, body: multigetBody(...names.map((n) => LIST + n)) });
 	}
 
+	propfind(note: string, path: string, depth: "0" | "1", props: string) {
+		return this.send(note, { method: "PROPFIND", path, headers: { "content-type": "application/xml; charset=utf-8", depth }, body: propfindBody(props) });
+	}
 	delete(note: string, name: string, etag: string) { return this.send(note, { method: "DELETE", path: LIST + name, headers: { "if-match": etag } }); }
 }
 
@@ -78,6 +84,17 @@ const CREATE = { "if-none-match": "*" };
 const A = ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION");
 
 const SCENARIOS: Record<string, (r: Recorder) => Promise<void>> = {
+	"アカウントの追加": async (r) => {
+		const start = await r.propfind("RFC 6764 の入口。転送される", "/.well-known/caldav", "0", "<d:current-user-principal/>");
+		expect(start.status).toBe(301);
+		const entry = await r.propfind("利用者の URL を得る", start.location!, "0", "<d:current-user-principal/>");
+		expect(entry.body).toContain("/dav/principals/u/");
+		const principal = await r.propfind("リストの置き場所を得る", "/dav/principals/u/", "0", "<c:calendar-home-set/>");
+		expect(principal.body).toContain("/dav/calendars/u/");
+		const home = await r.propfind("リストの一覧を得る", "/dav/calendars/u/", "1",
+			"<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:sync-token/><a:calendar-color/><a:calendar-order/>");
+		expect(home.body).toContain(LIST);
+	},
 	"最初の取得と、続きの取得": async (r) => {
 		await r.put("(準備)別の端末が作る", "a.ics", A, CREATE);
 		const first = await r.sync("空の token で一覧と token を得る", "");
