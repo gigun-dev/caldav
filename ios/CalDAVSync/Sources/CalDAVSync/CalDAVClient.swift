@@ -31,6 +31,22 @@ struct CalDAVClient: Sendable {
 		""")
 	}
 
+	func propfind(_ path: String, depth: String, _ properties: String) async throws -> DAVResponse {
+		try await transport.send(DAVRequest(
+			method: "PROPFIND", path: path,
+			headers: ["content-type": "application/xml; charset=utf-8", "depth": depth],
+			body: #"<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>"#
+				+ properties + "</d:prop></d:propfind>"
+		))
+	}
+
+	func lists(in home: String) async throws -> DAVResponse {
+		try await propfind(home, depth: "1", """
+		<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><d:current-user-privilege-set/>\
+		<d:sync-token/><a:calendar-color/><a:calendar-order/>
+		""")
+	}
+
 	private func report(_ list: String, _ xml: String) async throws -> DAVResponse {
 		// sync-collection は Depth 0 に限る(RFC 6578 §3.2)。範囲は sync-level で決まる。
 		try await transport.send(DAVRequest(

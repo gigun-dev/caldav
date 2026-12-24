@@ -2,7 +2,7 @@
 
 自作の iOS クライアント。設計は [docs/modeling/17](../docs/modeling/17-ios-client-sync.md)、画面の仕様は [16](../docs/modeling/16-ios-client-reminder-list.md)。
 
-- `CalDAVSync/`: 端末の保存先、送受信、競合の処理。画面を持たない Swift パッケージ
+- `CalDAVSync/`: アカウントの追加、端末の保存先、送受信、競合の処理、再送。画面を持たない Swift パッケージ
 
 ## テスト
 

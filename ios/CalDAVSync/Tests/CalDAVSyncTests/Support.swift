@@ -3,6 +3,7 @@ import Synchronization
 @testable import CalDAVSync
 
 let list = "/dav/calendars/u/tasks/"
+let home = "/dav/calendars/u/"
 let now = Date(timeIntervalSinceReferenceDate: 819_765_685)
 
 func ics(_ uid: String, _ lines: String...) -> String { ics(uid, lines) }
@@ -13,7 +14,7 @@ func ics(_ uid: String, _ lines: [String]) -> String {
 
 struct Exchange: Decodable, Sendable {
 	struct Request: Decodable, Sendable { var method: String, path: String, headers: [String: String]?, body: String? }
-	struct Response: Decodable, Sendable { var status: Int, etag: String?, body: String }
+	struct Response: Decodable, Sendable { var status: Int, etag: String?, location: String?, body: String }
 	var note: String, request: Request, response: Response
 }
 
@@ -49,6 +50,7 @@ final class ReplayTransport: Transport {
 		#expect(request.body == next.request.body, "\(next.note)")
 		var headers: [String: String] = [:]
 		headers["etag"] = next.response.etag
+		headers["location"] = next.response.location
 		return DAVResponse(status: next.response.status, headers: headers, body: Data(next.response.body.utf8))
 	}
 }
@@ -64,6 +66,7 @@ final class FakeServer: Sendable {
 		var requests: [DAVRequest] = []
 		/// 項目の中のプロパティだけが 500 になる項目。
 		var unreadable: Set<String> = []
+		var lists = [list: "Tasks"]
 	}
 	let state = Mutex(State())
 	private let fault: Mutex<@Sendable (DAVRequest) -> Fault> = Mutex { _ in .none }
@@ -109,7 +112,7 @@ final class FakeServer: Sendable {
 		}
 		switch request.method {
 		case "PUT":
-			guard request.path.hasPrefix(list) else { return DAVResponse(status: 404) }
+			guard state.lists.keys.contains(where: request.path.hasPrefix) else { return DAVResponse(status: 404) }
 			guard matches() else { return DAVResponse(status: 412) }
 			guard body.hasPrefix("BEGIN:VCALENDAR") else { return DAVResponse(status: 403) }
 			let uid = TaskDocument(body).uid
@@ -121,14 +124,20 @@ final class FakeServer: Sendable {
 			guard matches() else { return DAVResponse(status: 412) }
 			store(&state, request.path, nil)
 			return DAVResponse(status: 204)
+		case "PROPFIND":
+			let items = state.lists.sorted { $0.key < $1.key }.map { href, name in
+				"<d:response><d:href>\(href)</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>\(name)</d:displayname><d:sync-token>t:\(state.revision)</d:sync-token></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+			}
+			return multistatus("<d:response><d:href>\(home)</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" + items.joined())
+		case "REPORT" where state.lists[request.path] == nil: return DAVResponse(status: 404)
 		case "REPORT" where body.contains("sync-collection"):
 			let token = body.firstMatch(of: /sync-token>([^<]*)</).map { String($0.1) } ?? ""
-			var hrefs = Set(state.items.keys)
+			var hrefs = Set(state.items.keys.filter { $0.hasPrefix(request.path) })
 			if !token.isEmpty {
 				guard let since = Int(token.replacing("t:", with: "")), since >= state.minimumToken else {
 					return DAVResponse(status: 403, body: Data(#"<d:error xmlns:d="DAV:"><d:valid-sync-token/></d:error>"#.utf8))
 				}
-				hrefs = Set(state.log.filter { $0.revision > since }.map(\.href))
+				hrefs = Set(state.log.filter { $0.revision > since && $0.href.hasPrefix(request.path) }.map(\.href))
 			}
 			return multistatus(hrefs.sorted().map { item(state, $0, data: false) }.joined() + "<d:sync-token>t:\(state.revision)</d:sync-token>")
 		case "REPORT":

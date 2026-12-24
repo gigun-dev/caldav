@@ -50,7 +50,8 @@ private let original = ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION"
 	}
 
 	@Test func `失敗を起こすための偽のサーバーが、本物と同じ状態を返す`() throws {
-		for (name, exchanges) in try Fixtures.exchanges() {
+		// アカウントの追加は、偽のサーバーでは真似ていない。AccountTests が記録をそのまま再生する。
+		for (name, exchanges) in try Fixtures.exchanges() where name != "アカウントの追加" {
 			let server = FakeServer()
 			var etags: [String: String] = [:]
 			for exchange in exchanges where exchange.response.status != 401 {
@@ -65,7 +66,7 @@ private let original = ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION"
 					let mine = try Multistatus(response.body), theirs = try Multistatus(Data(exchange.response.body.utf8))
 					#expect(mine.responses.map(\.href) == theirs.responses.map(\.href), "\(name): \(exchange.note)")
 					#expect(mine.responses.map(\.status) == theirs.responses.map(\.status), "\(name): \(exchange.note)")
-					#expect(mine.responses.map { $0.calendarData.map { TaskDocument($0).text } } == theirs.responses.map { $0.calendarData.map { TaskDocument($0).text } })
+					#expect(mine.responses.map { $0.properties.calendarData.map { TaskDocument($0).text } } == theirs.responses.map { $0.properties.calendarData.map { TaskDocument($0).text } })
 				}
 			}
 		}
@@ -282,6 +283,22 @@ struct RealServerTests {
 		// 変数で持つ。式の途中だけの Device は、同期が終わる前に解放され、保存先のファイルが消える。
 		let locked = try await Device(wrong)
 		#expect(try await locked.engine.sync() == .needsCredentials)
+	}
+
+	@Test func `サーバーの名前だけから、リストを見つけて同期する`() async throws {
+		let url = try #require(ProcessInfo.processInfo.environment["CALDAV_TEST_URL"])
+		let address = try ServerAddress(server: url, userName: "u")
+		let transport = address.transport { "p" }
+		let account = try await AccountDiscovery(address: address, transport: transport).run()
+		#expect(account.lists.map(\.href) == [list])
+		let store = try TaskStore(path: ":memory:")
+		let sync = AccountSync(store: store, transport: transport, home: account.home)
+		#expect(try await sync.sync() == .finished)
+		#expect(try await store.lists().map(\.href) == [list])
+
+		await #expect(throws: AccountSetupError.wrongCredentials) {
+			try await AccountDiscovery(address: address, transport: address.transport { "x" }).run()
+		}
 	}
 
 	@Test func `パスワードを平文で送る相手にはつながない`() {
