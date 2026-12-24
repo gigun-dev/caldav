@@ -79,6 +79,19 @@ private func resource(_ href: String, _ properties: String) -> String {
 		await #expect(throws: expected) { try await AccountDiscovery(address: address, transport: StubTransport { _ in DAVResponse(status: status) }).run() }
 	}
 
+	@Test func `置き場所が転送されたら、転送先を覚える`() async throws {
+		let transport = StubTransport { request in
+			switch request.path {
+			case "/p/": multistatus(resource("/p/", "<C:calendar-home-set><D:href>/home</D:href></C:calendar-home-set>"))
+			case "/home": DAVResponse(status: 301, headers: ["location": "/home/"])
+			case "/home/": multistatus(resource("/home/", "<D:resourcetype><D:collection/></D:resourcetype>"))
+			default: multistatus(resource("/", "<D:current-user-principal><D:href>/p/</D:href></D:current-user-principal>"))
+			}
+		}
+		// 同期は転送に従わないので、元の場所を覚えると毎回失敗する。
+		#expect(try await AccountDiscovery(address: address, transport: transport).run().home == "/home/")
+	}
+
 	@Test func `転送が輪になっていても終わる`() async {
 		let transport = StubTransport { DAVResponse(status: 302, headers: ["location": $0.path]) }
 		await #expect(throws: AccountSetupError.notCalDAV) { try await AccountDiscovery(address: address, transport: transport).run() }
@@ -152,6 +165,25 @@ private func resource(_ href: String, _ properties: String) -> String {
 		let broken = AccountSync(store: store, transport: StubTransport { _ in DAVResponse(status: status, body: multistatus(body).body) }, home: home)
 		#expect(try await broken.sync() == .retry(after: nil))
 		#expect(try await store.lists().count == 1)
+	}
+
+	@Test(arguments: [
+		"<D:status>HTTP/1.1 503 Service Unavailable</D:status>",
+		"<D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 500 Error</D:status></D:propstat>",
+		"<D:propstat><D:prop><D:resourcetype><D:collection/><C:calendar/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><C:supported-calendar-component-set/></D:prop><D:status>HTTP/1.1 500 Error</D:status></D:propstat>",
+	])
+	func `一覧の中で 1 つだけ読めないリストを、消えたとも変わったともみなさない`(_ inner: String) async throws {
+		let (server, store, sync) = try make()
+		server.put(list + "a.ics", ics("a", "SUMMARY:A"))
+		#expect(try await sync.sync() == .finished)
+		let before = try await store.lists()
+		let transport = StubTransport { request in
+			guard request.method == "PROPFIND" else { return DAVResponse(status: 503) }
+			return multistatus(resource(home, "<D:resourcetype><D:collection/></D:resourcetype>") + "<D:response><D:href>\(list)</D:href>\(inner)</D:response>")
+		}
+		_ = try await AccountSync(store: store, transport: transport, home: home).sync()
+		#expect(try await store.lists() == before)
+		#expect(try await store.items(in: list).count == 1)
 	}
 
 	@Test func `1 つのリストの失敗で、他のリストを止めない`() async throws {

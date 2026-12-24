@@ -21,9 +21,9 @@ public actor AccountSync {
 		guard response.status == 207, let status = try? Multistatus(response.body), !status.responses.isEmpty else {
 			return .retry(after: response.retryAfter)
 		}
-		try await store.replaceLists(status.taskLists)
+		try await store.replaceLists(status.taskLists, unknown: Set(status.responses.filter(\.isKindUnknown).map(\.collectionHref)))
 
-		let tokens = Dictionary(status.responses.map { ($0.href.hasSuffix("/") ? $0.href : $0.href + "/", $0.properties.syncToken) }, uniquingKeysWith: { $1 })
+		let tokens = Dictionary(status.responses.map { ($0.collectionHref, $0.properties.syncToken) }, uniquingKeysWith: { $1 })
 		var failed = false, after: TimeInterval?
 		for list in try await store.lists() where !list.isMissing {
 			// 送る変更がなく、サーバーの token も手元と同じなら、このリストには何も起きていない。
