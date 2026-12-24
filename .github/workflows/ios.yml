@@ -1,0 +1,49 @@
+# iOS クライアントの同期部分の検査。
+#
+# ci.yml に足さないのは、macOS の実行環境が Linux より遅く、サーバーだけの変更まで待たせるため。
+# サーバーの応答(src/)と共有の例(test/fixtures/client-sync)が変わったときも走らせる。
+# クライアントが壊れる変更を、サーバー側の PR で見つけるのがこの検査の目的。
+name: iOS client
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "ios/**"
+      - "src/**"
+      - "test/fixtures/client-sync/**"
+      - "test/domain/ical/fixtures/real-ios/**"
+      - "test/application/fakes.ts"
+      - "test/support/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: CalDAVSync (swift test)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      # src/app.ts が静的に import する生成物。リポジトリには入れていない(ci.yml と同じ)。
+      - run: bun run build:ui
+      - name: swift test(本物のサーバーのアプリにもつなぐ)
+        env:
+          CALDAV_TEST_URL: http://127.0.0.1:18900
+        run: |
+          swift --version
+          bun run test/support/in-memory-server.ts > server.log 2>&1 &
+          for _ in $(seq 1 30); do grep -q ready server.log && break; sleep 1; done
+          cat server.log
+          grep -q ready server.log
+          swift test --package-path ios/CalDAVSync

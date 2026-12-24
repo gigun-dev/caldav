@@ -34,3 +34,4 @@ x 2026-12-24 2026-10-02 復元時の changed 再取得・同一 ETag キャッ�
 x 2026-12-24 2026-12-24 純正リマインダー一覧の追加・編集・完了・取り消し・並び順・編集中の同期を解析し実機と照合して仕様書にする +ios-client @device see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0069
 x 2026-12-24 2026-12-24 直接同期の範囲(端末内保存・変更の待ち行列・競合・再送)を設計し実測した通信からテスト材料を作る +ios-client @unattended see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0070 see:docs/modeling/16-ios-client-reminder-list.md
 x 2026-12-24 2026-12-24 iOS クライアントの置き場所(リポジトリ・公開範囲)と最低 iOS 版を決める +ios-client @user see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0071
+x 2026-12-24 2026-12-24 ios/ に Swift の同期の中核(端末の保存・送受信・競合)を作り test/fixtures/client-sync の例を通す +ios-client @unattended see:docs/modeling/17-ios-client-sync.md by:claude id:0076

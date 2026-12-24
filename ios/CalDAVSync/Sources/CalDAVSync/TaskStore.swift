@@ -1,0 +1,385 @@
+import Foundation
+
+public struct ServerCopy: Equatable, Sendable {
+	public var text: String
+	public var etag: String
+	public init(text: String, etag: String) {
+		self.text = TaskDocument(text).text
+		self.etag = etag
+	}
+}
+
+/// 送ると決めた要求。結果が分かるまで保存しておき、終了しても同じものを送り直す。
+public enum Outgoing: Equatable, Sendable {
+	case create(text: String)
+	case update(text: String, etag: String)
+	case delete(etag: String)
+
+	/// 送った全文。nil は削除。
+	var text: String? {
+		switch self {
+		case .create(let text), .update(let text, _): text
+		case .delete: nil
+		}
+	}
+}
+
+public struct Rejection: Equatable, Sendable {
+	public var status: Int
+	/// 拒否された内容(nil は削除)。今の内容がこれと違えば、編集し直されたので再び送る。
+	var text: String?
+}
+
+public struct StoredItem: Sendable {
+	public let href: String
+	public let list: String
+	/// サーバーにあると最後に確かめた内容。新規なら nil。
+	public internal(set) var confirmed: ServerCopy?
+	/// 画面に出す内容。nil は削除。
+	public internal(set) var current: String?
+	public internal(set) var outgoing: Outgoing?
+	public internal(set) var rejection: Rejection?
+
+	var isEdited: Bool { !same(current, confirmed?.text) }
+	var needsSending: Bool {
+		if outgoing != nil { return true }
+		if let rejection, same(rejection.text, current) { return false }
+		return isEdited
+	}
+}
+
+private func same(_ a: String?, _ b: String?) -> Bool {
+	switch (a, b) {
+	case (nil, nil): true
+	case let (a?, b?): sameBytes(a, b)
+	default: false
+	}
+}
+
+public struct Conflict: Sendable, Identifiable {
+	public let id: Int
+	public let href: String
+	public let alternative: Alternative
+}
+
+public enum RemoteChange: Sendable {
+	case changed(href: String, ServerCopy)
+	case removed(href: String)
+
+	var href: String {
+		switch self {
+		case .changed(let href, _), .removed(let href): href
+		}
+	}
+}
+
+public enum StoreError: Error { case itemNotFound(String), unsupportedVersion(Int) }
+
+/// 端末の中の保存先。公開するメソッドは 1 つが 1 トランザクションで、途中で終了しても半端な状態を残さない。
+/// メソッドを async にしないのは、途中で中断して別の編集が割り込むのを防ぐため。
+public actor TaskStore {
+	private let db: Database
+
+	public init(path: String) throws {
+		let db = try Database(path: path)
+		try db.execute("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
+		try Self.migrate(db)
+		self.db = db
+	}
+
+	private static func migrate(_ db: Database) throws {
+		let version = try db.query("PRAGMA user_version") { $0.int(0) }.first ?? 0
+		switch version {
+		case 0:
+			try db.transaction {
+				try db.execute("""
+				CREATE TABLE lists (href TEXT PRIMARY KEY, sync_token TEXT) STRICT;
+				CREATE TABLE items (
+					href TEXT PRIMARY KEY,
+					list TEXT NOT NULL REFERENCES lists(href) ON DELETE CASCADE,
+					confirmed_text TEXT, confirmed_etag TEXT,
+					current_text TEXT,
+					outgoing_kind TEXT, outgoing_text TEXT, outgoing_etag TEXT,
+					rejected_status INTEGER NOT NULL DEFAULT 0, rejected_text TEXT
+				) STRICT;
+				CREATE INDEX items_by_list ON items(list);
+				CREATE TABLE conflicts (
+					id INTEGER PRIMARY KEY,
+					href TEXT NOT NULL REFERENCES items(href) ON DELETE CASCADE,
+					alternative TEXT NOT NULL
+				) STRICT;
+				PRAGMA user_version = 1;
+				""")
+			}
+		case 1: break
+		// 新しい版のアプリが作った保存先を古い版で開くと、知らない列を壊しかねない。
+		default: throw StoreError.unsupportedVersion(version)
+		}
+	}
+
+	// MARK: 画面から
+
+	public func addList(_ href: String) throws {
+		try db.run("INSERT OR IGNORE INTO lists (href) VALUES (?)", [.text(href)])
+	}
+
+	/// 削除した項目は含まない。
+	public func items(in list: String) throws -> [StoredItem] {
+		try allItems(in: list).filter { $0.current != nil }
+	}
+
+	public func item(_ href: String) throws -> StoredItem? {
+		try load("WHERE href = ?", [.text(href)]).first
+	}
+
+	/// URL は UUID から決める。応答が届かず送り直しても、同じ URL なので二重にならない。
+	@discardableResult
+	public func create(title: String, in list: String, now: Date) throws -> String {
+		let uid = UUID().uuidString
+		let href = list + uid + ".ics"
+		try save(StoredItem(href: href, list: list, current: TaskDocument.new(uid: uid, title: title, now: now).text))
+		return href
+	}
+
+	public func edit(_ href: String, _ change: @Sendable (inout TaskDocument) throws -> Void) throws {
+		try db.transaction {
+			guard var item = try item(href), let current = item.current else { throw StoreError.itemNotFound(href) }
+			var document = TaskDocument(current)
+			try change(&document)
+			item.current = document.text
+			try save(item)
+		}
+	}
+
+	public func delete(_ href: String) throws {
+		try db.transaction {
+			guard var item = try item(href) else { throw StoreError.itemNotFound(href) }
+			item.current = nil
+			try save(item)
+		}
+	}
+
+	/// 削除の取り消し。削除がサーバーに届いた後なら、同じ URL に新規として送られる。
+	public func restore(_ href: String, text: String, in list: String) throws {
+		try db.transaction {
+			var item = try item(href) ?? StoredItem(href: href, list: list)
+			item.current = TaskDocument(text).text
+			try save(item)
+		}
+	}
+
+	public func conflicts(for href: String) throws -> [Conflict] {
+		try db.query("SELECT id, alternative FROM conflicts WHERE href = ? ORDER BY id", [.text(href)]) {
+			Conflict(id: $0.int(0), href: href, alternative: try JSONDecoder().decode(Alternative.self, from: Data(($0.text(1) ?? "").utf8)))
+		}
+	}
+
+	/// 競合を片付ける。`useAlternative` なら、採らなかった方の内容に入れ替える(次の同期で送られる)。
+	public func resolve(_ conflict: Conflict, useAlternative: Bool) throws {
+		try db.transaction {
+			try db.run("DELETE FROM conflicts WHERE id = ?", [.int(conflict.id)])
+			guard useAlternative, var item = try item(conflict.href) else { return }
+			switch conflict.alternative {
+			case .deletion: item.current = nil
+			case .document(let text): item.current = text
+			case .field(let name, let lines):
+				guard let group = FieldGroup(rawValue: name), let current = item.current else { return }
+				var document = TaskDocument(current)
+				let new = lines.map { TaskDocument.Line($0) }
+				document.replace(group.names, with: new)
+				if let confirmed = item.confirmed { document.addTimeZones(from: TaskDocument(confirmed.text), usedBy: new) }
+				item.current = document.text
+			}
+			try save(item)
+		}
+	}
+
+	// MARK: 同期から
+
+	func pendingHrefs(in list: String) throws -> [String] {
+		try allItems(in: list).filter(\.needsSending).map(\.href)
+	}
+
+	/// 次に送る要求を決めて保存する。結果の分からない要求が残っていれば、それをそのまま返す。
+	func beginSending(_ href: String) throws -> Outgoing? {
+		try db.transaction {
+			guard var item = try item(href), item.needsSending else { return nil }
+			if let outgoing = item.outgoing { return outgoing }
+			let outgoing: Outgoing
+			switch (item.current, item.confirmed) {
+			case let (text?, nil): outgoing = .create(text: text)
+			case let (text?, copy?): outgoing = .update(text: text, etag: copy.etag)
+			case let (nil, copy?): outgoing = .delete(etag: copy.etag)
+			case (nil, nil): return nil
+			}
+			item.outgoing = outgoing
+			item.rejection = nil
+			try save(item)
+			return outgoing
+		}
+	}
+
+	/// サーバーが受け付けた。送っている間の編集は `current` に残り、次に送られる。
+	func finishSending(_ href: String, etag: String?) throws {
+		try db.transaction {
+			guard var item = try item(href), let outgoing = item.outgoing else { return }
+			item.confirmed = if let text = outgoing.text, let etag { ServerCopy(text: text, etag: etag) } else { nil }
+			item.outgoing = nil
+			try save(item)
+		}
+	}
+
+	/// 受け付けたが、サーバーが内容を変えて保存した。送った内容を両方が知る内容として、保存された内容と合わせる。
+	func finishSending(_ href: String, storedAs copy: ServerCopy?) throws {
+		try db.transaction {
+			guard var item = try item(href), let sent = item.outgoing?.text else { return }
+			// ETag は次の行で決まる。同じトランザクションの中だけの仮の値。
+			item.confirmed = ServerCopy(text: sent, etag: "")
+			item.outgoing = nil
+			try reconcile(item, with: copy)
+		}
+	}
+
+	func rejectSending(_ href: String, status: Int) throws {
+		try db.transaction {
+			guard var item = try item(href), let outgoing = item.outgoing else { return }
+			item.rejection = Rejection(status: status, text: outgoing.text)
+			item.outgoing = nil
+			try save(item)
+		}
+	}
+
+	/// 412 のあと取り直した内容と合わせる。nil はサーバーにない。
+	func reconcile(_ href: String, with remote: ServerCopy?) throws {
+		try db.transaction {
+			guard let item = try item(href) else { return }
+			try reconcile(item, with: remote)
+		}
+	}
+
+	func syncToken(of list: String) throws -> String? {
+		try db.query("SELECT sync_token FROM lists WHERE href = ?", [.text(list)]) { $0.text(0) }.first ?? nil
+	}
+
+	func confirmedETags(in list: String) throws -> [String: String] {
+		Dictionary(uniqueKeysWithValues: try allItems(in: list).compactMap { item in item.confirmed.map { (item.href, $0.etag) } })
+	}
+
+	/// 受け取った変更と token を一緒に保存する。分けると、間で終了したときに変更を取りこぼす。
+	/// `present` は全件を取り直したときの一覧。一覧にない確認済みの項目は、サーバーで消えたとみなす。
+	func apply(_ changes: [RemoteChange], token: String, present: Set<String>?, to list: String) throws {
+		try db.transaction {
+			for change in changes {
+				let existing = try item(change.href)
+				switch change {
+				case .changed(let href, let copy):
+					if let existing { try reconcile(existing, with: copy) }
+					else { try save(StoredItem(href: href, list: list, confirmed: copy, current: copy.text)) }
+				case .removed:
+					// 確認済みでない項目は、まだ送っていない新規。サーバーにないのは当然なので触らない。
+					if let existing, existing.confirmed != nil { try reconcile(existing, with: nil) }
+				}
+			}
+			if let present {
+				for item in try allItems(in: list) where item.confirmed != nil && !present.contains(item.href) {
+					try reconcile(item, with: nil)
+				}
+			}
+			try db.run("UPDATE lists SET sync_token = ? WHERE href = ?", [.text(token), .text(list)])
+		}
+	}
+
+	// MARK: 内側
+
+	private func reconcile(_ original: StoredItem, with remote: ServerCopy?) throws {
+		var item = original
+		let base: String
+		switch (item.outgoing, item.confirmed) {
+		case (.create(let sent), _):
+			// 新規の 412 で、取り直しても無い。サーバーは同じリストへの同時の書き込みにも 412 を返すので、
+			// 「作られてから消された」とは言えない。消さずに、もう一度新規として送る。
+			guard remote != nil else {
+				item.outgoing = nil
+				return try save(item)
+			}
+			// この URL は端末が作ったものなので、あるのは前に送った自分の項目。それを両方が知る内容とする。
+			base = sent
+		case (.update(let sent, _), let confirmed?):
+			// 前の送信は成功していて、応答だけが届かなかった。
+			base = if let remote, sameBytes(remote.text, sent) { sent } else { confirmed.text }
+		case (_, let confirmed?): base = confirmed.text
+		// 送ったことのない URL に、サーバーの内容がある。端末の内容を残し、サーバーの全文も残す。
+		case (_, nil):
+			guard let remote else { return }
+			item.confirmed = remote
+			if let current = item.current, !sameBytes(current, remote.text) {
+				try save(item)
+				return try record([.document(remote.text)], for: item.href)
+			}
+			return try save(item)
+		}
+		let merged = merge(base: base, local: item.current, remote: remote?.text)
+		item.confirmed = remote
+		item.current = merged.text
+		item.outgoing = nil
+		try save(item)
+		if item.current != nil { try record(merged.alternatives, for: item.href) }
+	}
+
+	private func record(_ alternatives: [Alternative], for href: String) throws {
+		for alternative in alternatives {
+			let json = String(decoding: try JSONEncoder().encode(alternative), as: UTF8.self)
+			try db.run("INSERT INTO conflicts (href, alternative) VALUES (?, ?)", [.text(href), .text(json)])
+		}
+	}
+
+	private func allItems(in list: String) throws -> [StoredItem] {
+		try load("WHERE list = ? ORDER BY href", [.text(list)])
+	}
+
+	private func load(_ clause: String, _ values: [Database.Value]) throws -> [StoredItem] {
+		try db.query("""
+		SELECT href, list, confirmed_text, confirmed_etag, current_text,
+			outgoing_kind, outgoing_text, outgoing_etag, rejected_status, rejected_text FROM items \(clause)
+		""", values) { row in
+			var item = StoredItem(href: row.text(0) ?? "", list: row.text(1) ?? "")
+			if let text = row.text(2), let etag = row.text(3) { item.confirmed = ServerCopy(text: text, etag: etag) }
+			item.current = row.text(4)
+			item.outgoing = switch row.text(5) {
+			case "create": .create(text: row.text(6) ?? "")
+			case "update": .update(text: row.text(6) ?? "", etag: row.text(7) ?? "")
+			case "delete": .delete(etag: row.text(7) ?? "")
+			default: nil
+			}
+			if row.int(8) != 0 { item.rejection = Rejection(status: row.int(8), text: row.text(9)) }
+			return item
+		}
+	}
+
+	private func save(_ item: StoredItem) throws {
+		// サーバーにも画面にもなく、結果待ちでもないものは残さない。
+		if item.confirmed == nil, item.current == nil, item.outgoing == nil {
+			return try db.run("DELETE FROM items WHERE href = ?", [.text(item.href)])
+		}
+		let outgoing: (String?, String?, String?) = switch item.outgoing {
+		case nil: (nil, nil, nil)
+		case .create(let text): ("create", text, nil)
+		case .update(let text, let etag): ("update", text, etag)
+		case .delete(let etag): ("delete", nil, etag)
+		}
+		// REPLACE は行を消してから入れるので、競合の行まで連鎖して消える。UPDATE にする。
+		try db.run("""
+		INSERT INTO items (href, list, confirmed_text, confirmed_etag, current_text,
+			outgoing_kind, outgoing_text, outgoing_etag, rejected_status, rejected_text)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(href) DO UPDATE SET
+			confirmed_text = excluded.confirmed_text, confirmed_etag = excluded.confirmed_etag,
+			current_text = excluded.current_text, outgoing_kind = excluded.outgoing_kind,
+			outgoing_text = excluded.outgoing_text, outgoing_etag = excluded.outgoing_etag,
+			rejected_status = excluded.rejected_status, rejected_text = excluded.rejected_text
+		""", [
+			.text(item.href), .text(item.list), .text(item.confirmed?.text), .text(item.confirmed?.etag), .text(item.current),
+			.text(outgoing.0), .text(outgoing.1), .text(outgoing.2), .int(item.rejection?.status ?? 0), .text(item.rejection?.text),
+		])
+	}
+}
