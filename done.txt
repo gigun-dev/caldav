@@ -32,3 +32,5 @@ x 2026-10-05 2026-10-02 メモ placeholder と同値の実データの区別を�
 x 2026-12-24 2026-10-02 calendar と tasks の iOS 非回帰および allprop sync-token 除外を確認する +ios @device see:docs/modeling/06-ios-behavior-verification.md id:0021
 x 2026-12-24 2026-10-02 復元時の changed 再取得・同一 ETag キャッシュ・再スキャンを iOS で確認する +ios @device see:docs/modeling/06-ios-behavior-verification.md id:0022
 x 2026-12-24 2026-12-24 純正リマインダー一覧の追加・編集・完了・取り消し・並び順・編集中の同期を解析し実機と照合して仕様書にする +ios-client @device see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0069
+x 2026-12-24 2026-12-24 直接同期の範囲(端末内保存・変更の待ち行列・競合・再送)を設計し実測した通信からテスト材料を作る +ios-client @unattended see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0070 see:docs/modeling/16-ios-client-reminder-list.md
+x 2026-12-24 2026-12-24 iOS クライアントの置き場所(リポジトリ・公開範囲)と最低 iOS 版を決める +ios-client @user see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0071

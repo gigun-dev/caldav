@@ -1,0 +1,16 @@
+[
+	{ "name": "別々の項目を変えたら、両方を残す", "base": ["SUMMARY:A"], "local": ["SUMMARY:B"], "remote": ["SUMMARY:A", "DESCRIPTION:メモ"], "result": ["SUMMARY:B", "DESCRIPTION:メモ"], "conflicts": [] },
+	{ "name": "両方が題名を変えたら、つなげずに端末の題名を採り、競合として残す", "base": ["SUMMARY:India"], "local": ["SUMMARY:India 423"], "remote": ["SUMMARY:India-server"], "result": ["SUMMARY:India 423"], "conflicts": ["title"] },
+	{ "name": "両方が同じ題名に変えたら、競合ではない", "base": ["SUMMARY:A"], "local": ["SUMMARY:B"], "remote": ["SUMMARY:B"], "result": ["SUMMARY:B"], "conflicts": [] },
+	{ "name": "端末が変えていなければ、サーバーの題名になる", "base": ["SUMMARY:Kilo"], "local": ["SUMMARY:Kilo"], "remote": ["SUMMARY:Kilo-server"], "result": ["SUMMARY:Kilo-server"], "conflicts": [] },
+	{ "name": "端末で消したメモは、サーバーが別の項目を変えても戻らない", "base": ["SUMMARY:A", "DESCRIPTION:メモ"], "local": ["SUMMARY:A"], "remote": ["SUMMARY:B", "DESCRIPTION:メモ"], "result": ["SUMMARY:B"], "conflicts": [] },
+	{ "name": "期日と開始日は組で扱い、混ぜない", "base": ["SUMMARY:A", "DTSTART;VALUE=DATE:20270510", "DUE;VALUE=DATE:20270510"], "local": ["SUMMARY:A", "DTSTART;VALUE=DATE:20270601", "DUE;VALUE=DATE:20270601"], "remote": ["SUMMARY:A", "DTSTART;TZID=Asia/Tokyo:20270511T090000", "DUE;TZID=Asia/Tokyo:20270511T090000"], "result": ["SUMMARY:A", "DTSTART;VALUE=DATE:20270601", "DUE;VALUE=DATE:20270601"], "conflicts": ["schedule"] },
+	{ "name": "端末で完了、サーバーで題名を変更なら、両方を残す", "base": ["SUMMARY:A", "STATUS:NEEDS-ACTION"], "local": ["SUMMARY:A", "STATUS:COMPLETED", "PERCENT-COMPLETE:100", "COMPLETED:20261224T004726Z"], "remote": ["SUMMARY:B", "STATUS:NEEDS-ACTION"], "result": ["SUMMARY:B", "STATUS:COMPLETED", "PERCENT-COMPLETE:100", "COMPLETED:20261224T004726Z"], "conflicts": [] },
+	{ "name": "両方が並び順を変えたら、端末の値を採り、競合とは知らせない", "base": ["SUMMARY:A", "X-APPLE-SORT-ORDER:1"], "local": ["SUMMARY:A", "X-APPLE-SORT-ORDER:2"], "remote": ["SUMMARY:A", "X-APPLE-SORT-ORDER:3"], "result": ["SUMMARY:A", "X-APPLE-SORT-ORDER:2"], "conflicts": [] },
+	{ "name": "知らない項目は、サーバーの今の値を残す", "base": ["SUMMARY:A", "X-FUTURE:1"], "local": ["SUMMARY:B", "X-FUTURE:1"], "remote": ["SUMMARY:A", "X-FUTURE:2", "X-NEW:1"], "result": ["SUMMARY:B", "X-FUTURE:2", "X-NEW:1"], "conflicts": [] },
+	{ "name": "端末で題名を変え、サーバーで削除されたら、端末の編集を残す", "base": ["SUMMARY:A"], "local": ["SUMMARY:B"], "remote": null, "result": ["SUMMARY:B"], "conflicts": ["deleted"] },
+	{ "name": "端末で並び順だけ変え、サーバーで削除されたら、削除を通す", "base": ["SUMMARY:A", "X-APPLE-SORT-ORDER:1"], "local": ["SUMMARY:A", "X-APPLE-SORT-ORDER:2"], "remote": null, "result": null, "conflicts": [] },
+	{ "name": "端末で削除し、サーバーでメモが足されたら、項目を戻す", "base": ["SUMMARY:A"], "local": null, "remote": ["SUMMARY:A", "DESCRIPTION:メモ"], "result": ["SUMMARY:A", "DESCRIPTION:メモ"], "conflicts": ["deleted"] },
+	{ "name": "端末で削除し、サーバーで完了にされたら、削除を通す", "base": ["SUMMARY:A", "STATUS:NEEDS-ACTION"], "local": null, "remote": ["SUMMARY:A", "STATUS:COMPLETED"], "result": null, "conflicts": [] },
+	{ "name": "両方で削除されていれば、削除のまま", "base": ["SUMMARY:A"], "local": null, "remote": null, "result": null, "conflicts": [] }
+]
