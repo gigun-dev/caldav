@@ -204,7 +204,7 @@ func sameBytes(_ a: [String], _ b: [String]) -> Bool {
 // MARK: - 画面が使う読み書き
 
 public enum TaskEditError: Error, Equatable {
-	/// 繰り返しの完了は「次の回へ進める」処理が要る。未実装のまま STATUS だけ変えると、残りの回がすべて消える。
+	/// 次の回を決められない繰り返し。STATUS だけ変えると、残りの回がすべて消えるので断る。
 	case recurringCompletionUnsupported
 }
 
@@ -264,12 +264,21 @@ extension TaskDocument {
 		touch(now)
 	}
 
-	public mutating func setCompleted(_ completed: Bool, now: Date) throws {
-		guard completed != isCompleted else { return }
-		if completed, isRecurring { throw TaskEditError.recurringCompletionUnsupported }
-		replace(["STATUS"], with: [Line(completed ? "STATUS:COMPLETED" : "STATUS:NEEDS-ACTION")])
-		replace(["PERCENT-COMPLETE"], with: completed ? [Line("PERCENT-COMPLETE:100")] : [])
-		replace(["COMPLETED"], with: completed ? [Line("COMPLETED:\(Self.utc(now))")] : [])
+	public mutating func reopen(now: Date) {
+		guard isCompleted else { return }
+		setStatus("NEEDS-ACTION", now)
+	}
+
+	/// 繰り返しの項目には `complete` を使う。
+	mutating func markCompleted(_ now: Date) {
+		setStatus("COMPLETED", now)
+		replace(["PERCENT-COMPLETE"], with: [Line("PERCENT-COMPLETE:100")])
+		replace(["COMPLETED"], with: [Line("COMPLETED:\(Self.utc(now))")])
+	}
+
+	mutating func setStatus(_ status: String, _ now: Date) {
+		replace(["STATUS"], with: [Line("STATUS:\(status)")])
+		replace(["PERCENT-COMPLETE", "COMPLETED"], with: [])
 		touch(now)
 	}
 

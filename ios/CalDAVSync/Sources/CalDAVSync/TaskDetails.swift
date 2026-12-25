@@ -137,7 +137,7 @@ public struct RepeatRule: Equatable, Sendable {
 	init(value: String, device: TimeZone) {
 		var parts: [String] = [], end = End.never
 		for part in value.uppercased().split(separator: ";").map(String.init) {
-			if part.hasPrefix("COUNT="), let count = Int(part.dropFirst(6)) { end = .count(count) }
+			if part.hasPrefix("COUNT="), let count = Int(part.dropFirst(6)), count > 0 { end = .count(count) }
 			else if part.hasPrefix("UNTIL="), let date = Calendar.gregorian(part.hasSuffix("Z") ? .gmt : device).date(iCalendar: String(part.dropFirst(6))) {
 				end = part.count == "UNTIL=20261225".count ? .through(date, device: device) : .on(date)
 			}

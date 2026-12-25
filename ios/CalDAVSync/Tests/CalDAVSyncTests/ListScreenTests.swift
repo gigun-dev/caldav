@@ -220,12 +220,110 @@ private final class Pause: Sendable {
 		#expect(try await store.rows(in: list).map(\.isCompleted) == [true, false])
 	}
 
-	@Test func `繰り返しの完了は断り、画面も変えない`() async throws {
+	@Test func `次の回を決められない繰り返しの完了は断り、画面も変えない`() async throws {
 		try await receive("a.ics", "SUMMARY:A", "RRULE:FREQ=DAILY")
 		await model.load()
 		model.toggleCompletion(list + "a.ics")
 		#expect(model.problem == .recurringCompletionUnsupported)
+		#expect(model.undo == nil)
 		#expect(model.rows.map(\.isCompleted) == [false])
+	}
+
+	@Test func `繰り返しを完了すると行は次の回になって残り、取り消すと控えも消えて元の回に戻る`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY")
+		await model.load()
+		let due = try #require(model.rows[0].due)
+		model.toggleCompletion(list + "a.ics")
+		// 保存を待たずに次の回を見せる。
+		#expect(model.rows.map(\.isCompleted) == [false])
+		#expect(try #require(model.rows[0].due).date > due.date)
+		await settle()
+		#expect(try await store.rows(in: list).map(\.isCompleted).sorted { !$0 && $1 } == [false, true])
+		#expect(try await store.pendingHrefs(in: list).count == 2)
+		#expect(model.rows.count == 1)
+
+		// 取り消すまでに他の端末が変えた題名は残る。
+		try await store.edit(list + "a.ics") { $0.setTitle("B", now: now) }
+		model.performUndo()
+		await settle()
+		#expect(model.rows.map(\.title) == ["B"])
+		#expect(model.rows[0].due == due)
+		#expect(try await store.rows(in: list).count == 1)
+	}
+
+	@Test func `続けて 2 回完了したら、取り消しで戻るのは最後の 1 回だけ`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY")
+		await model.load()
+		model.toggleCompletion(list + "a.ics")
+		let second = model.rows[0].due
+		model.toggleCompletion(list + "a.ics")
+		model.performUndo()
+		await settle()
+		#expect(model.rows.map(\.due) == [second])
+		#expect(try await store.rows(in: list).count == 2)
+	}
+
+	@Test func `取り消しを閉じた後に、終わった行を戻しても、前の完了までは取り消さない`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY;COUNT=2")
+		await model.load()
+		model.toggleCompletion(list + "a.ics")
+		await settle()
+		model.dismissUndo()
+		let second = model.rows[0].due
+		// 編集している間に、他の端末が最後の回を終えた。
+		model.focus(.title(list + "a.ics"))
+		try await store.complete(list + "a.ics", now: now)
+		await model.load()
+		#expect(model.rows.map(\.isCompleted) == [true])
+		model.toggleCompletion(list + "a.ics")
+		await settle()
+		#expect(model.rows.map(\.due) == [second])
+		#expect(try await store.rows(in: list).count == 2)
+	}
+
+	@Test func `他の端末が最後の回まで終えていても、取り消すと未完了で戻る`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY;COUNT=2")
+		await model.load()
+		let first = model.rows[0].due
+		model.toggleCompletion(list + "a.ics")
+		await settle()
+		try await store.complete(list + "a.ics", now: now)
+		model.performUndo()
+		await settle()
+		let rows = try await store.rows(in: list)
+		#expect(rows.map(\.due) == [first])
+		#expect(rows.map(\.isCompleted) == [false])
+	}
+
+	@Test func `完了を断っても、前の削除は取り消せる`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		try await receive("b.ics", "SUMMARY:B", "RRULE:FREQ=DAILY")
+		await model.load()
+		model.delete(list + "a.ics")
+		model.toggleCompletion(list + "b.ics")
+		await settle()
+		#expect(model.undo == .deletion(list + "a.ics"))
+	}
+
+	@Test func `画面に出した後で決められない内容が届いていたら、保存の失敗ではなく断ったと知らせる`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY")
+		await model.load()
+		try await store.edit(list + "a.ics") { $0.replace(["RRULE"], with: [.init("RRULE:FREQ=YEARLY;BYWEEKNO=20")]) }
+		model.toggleCompletion(list + "a.ics")
+		await settle()
+		#expect(model.problem == .recurringCompletionUnsupported)
+		#expect(model.undo == nil)
+		#expect(try await store.rows(in: list).map(\.isCompleted) == [false])
+	}
+
+	@Test func `最後の回の完了は、残りの行と同じく消えて、取り消せる`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "DTSTART;VALUE=DATE:20270101", "DUE;VALUE=DATE:20270101", "RRULE:FREQ=DAILY;COUNT=1")
+		await model.load()
+		model.toggleCompletion(list + "a.ics")
+		#expect(model.rows.map(\.isCompleted) == [true])
+		model.performUndo()
+		await settle()
+		#expect(try await store.rows(in: list).map(\.isCompleted) == [false])
 	}
 
 	@Test func `書きかけのまま消して取り消すと、書いたメモも戻る`() async throws {

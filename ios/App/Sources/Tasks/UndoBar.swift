@@ -23,7 +23,7 @@ struct UndoBar: View {
 		.glassEffect(in: .capsule)
 		.padding(.horizontal)
 		.padding(.bottom, 8)
-		.task(id: undo) {
+		.task(id: model.undoRevision) {
 			AccessibilityNotification.Announcement("取り消せます").post()
 			do { try await Task.sleep(for: .seconds(6)) } catch { return }
 			withAnimation { model.dismissUndo() }

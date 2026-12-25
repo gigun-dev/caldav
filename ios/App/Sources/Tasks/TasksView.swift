@@ -95,8 +95,8 @@ struct TasksView: View {
 		.task { await model.run() }
 		.sheet(item: $conflicted) { ConflictView(row: $0, model: model) }
 		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list) { model.save($0, for: row) } }
-		.alert(model.problem == .notSaved ? "保存できませんでした" : "繰り返しのリマインダーは、まだ完了にできません", isPresented: $model.hasProblem) {} message: {
-			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回へ進める処理を用意しています。")
+		.alert(model.problem == .notSaved ? "保存できませんでした" : "この繰り返しは完了にできません", isPresented: $model.hasProblem) {} message: {
+			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回の日付を決められません。")
 		}
 	}
 }

@@ -62,6 +62,11 @@ public struct Conflict: Sendable, Identifiable {
 	public let alternative: Alternative
 }
 
+/// 繰り返しを 1 回分進めた記録。
+public struct Advance: Sendable {
+	let href: String, list: String, record: String, before: String, after: String
+}
+
 public enum RemoteChange: Sendable {
 	case changed(href: String, ServerCopy)
 	case removed(href: String)
@@ -235,6 +240,7 @@ public actor TaskStore {
 		try db.transaction { try combine(edited, base: base, href: href, list: list) }
 	}
 
+	@discardableResult
 	private func combine(_ edited: String, base: String, href: String, list: String) throws -> CommitResult {
 		if sameBytes(edited, base) { return .nothing }
 		var item = try item(href) ?? StoredItem(href: href, list: list)
@@ -288,6 +294,42 @@ public actor TaskStore {
 			try change(&document)
 			item.current = document.text
 			try save(item)
+		}
+	}
+
+	/// 完了にする。次の回へ進んだときは、取り消しに要る内容を返す。控えと元の項目は一緒に保存し、片方だけが残らないようにする。
+	@discardableResult
+	public func complete(_ href: String, now: Date) throws -> Advance? {
+		try db.transaction {
+			guard var item = try item(href), let current = item.current else { throw StoreError.itemNotFound(href) }
+			var document = TaskDocument(current)
+			let record = try document.complete(now: now)
+			item.current = document.text
+			try save(item)
+			guard let record else { return nil }
+			let recordHref = item.list + record.uid + ".ics"
+			try save(StoredItem(href: recordHref, list: item.list, current: record.text))
+			return Advance(href: href, list: item.list, record: recordHref, before: current, after: document.text)
+		}
+	}
+
+	/// 控えを消し、元の項目を前の回へ戻す。その間に他の端末が変えた所は残す。
+	public func undo(_ advance: Advance, now: Date) throws {
+		try db.transaction {
+			if var record = try item(advance.record) {
+				record.current = nil
+				try save(record)
+			}
+			// 他の端末が元の項目を消していたら、取り消しで作り直さない。
+			guard var item = try item(advance.href), let current = item.current else { return }
+			// 他の端末が最後の回まで終えていた。前の回に戻すなら、終わった印も外す。
+			var document = TaskDocument(current)
+			document.reopen(now: now)
+			item.current = document.text
+			try save(item)
+			var before = TaskDocument(advance.before)
+			before.touch(now)
+			try combine(before.text, base: advance.after, href: advance.href, list: advance.list)
 		}
 	}
 

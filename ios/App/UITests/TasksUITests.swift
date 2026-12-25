@@ -108,6 +108,20 @@ final class TasksUITests: XCTestCase {
 		try await expectServer(["Alpha", "Bravo"])
 	}
 
+	func test繰り返しを完了すると次の回になり取り消すと戻る() async throws {
+		try await server.addOverdueDaily("Water")
+		XCUIDevice.shared.press(.home)
+		app.activate()
+		XCTAssert(row("Water").waitForExistence(timeout: 5))
+		circle(beside: "Water").tap()
+		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '明日'")).firstMatch.waitForExistence(timeout: 3))
+		try await expectServer(["Water", "✓Water"].sorted())
+		XCTAssert(row("Water").exists)
+		app.buttons["取り消す"].firstMatch.tap()
+		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '明日'")).firstMatch.waitForNonExistence(timeout: 3))
+		try await expectServer(["Water"])
+	}
+
 	func test左へ長くスワイプすると消え取り消せる() async throws {
 		write("Alpha", "Bravo")
 		try await expectServer(["Alpha", "Bravo"])
