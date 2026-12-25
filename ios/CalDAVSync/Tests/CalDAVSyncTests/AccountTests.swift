@@ -297,6 +297,32 @@ private final class Clock: Sendable {
 		#expect(await s.status == .idle)
 	}
 
+	@Test func `端末にパスワードがなければ、やり直さずに入れ直しを求める`() async throws {
+		struct NoPassword: Transport {
+			func send(_: DAVRequest) async throws -> DAVResponse { throw MissingCredentials() }
+		}
+		let store = try TaskStore(path: ":memory:")
+		#expect(try await AccountSync(store: store, transport: NoPassword(), home: "/h/").sync() == .needsCredentials)
+		try await store.addList("/h/l/")
+		#expect(try await SyncEngine(store: store, transport: NoPassword(), list: "/h/l/").sync() == .needsCredentials)
+	}
+
+	@Test func `止め終えたときには、動いていた同期も終わっている`() async throws {
+		let (clock, started, ended) = (clock, Counter(), Counter())
+		let s = SyncScheduler(store: store, now: { clock.now }, sleep: { try await clock.sleep($0) }, jitter: { 1 }) {
+			started.add()
+			while !Task.isCancelled { await Task.yield() }
+			for _ in 0 ..< 1000 { await Task.yield() }
+			ended.add()
+			return .finished
+		}
+		let running = Task { try await s.request() }
+		while started.value == 0 { await Task.yield() }
+		await s.stop()
+		#expect(ended.value == 1)
+		_ = await running.result
+	}
+
 	@Test func `同期の途中で止めたら、やり直しを予約しない`() async throws {
 		let (clock, started) = (clock, Counter())
 		let s = SyncScheduler(store: store, now: { clock.now }, sleep: { try await clock.sleep($0) }, jitter: { 1 }) {

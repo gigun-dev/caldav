@@ -15,7 +15,7 @@ public actor AccountSync {
 
 	public func sync() async throws -> SyncOutcome {
 		let response: DAVResponse
-		do { response = try await CalDAVClient(transport: transport).lists(in: home) } catch { return .retry(after: nil) }
+		do { response = try await CalDAVClient(transport: transport).lists(in: home) } catch is MissingCredentials { return .needsCredentials } catch { return .retry(after: nil) }
 		if response.status == 401 { return .needsCredentials }
 		// 一覧を読めないときに空とみなすと、すべてのリストを端末から消してしまう。
 		guard response.status == 207, let status = try? Multistatus(response.body), !status.responses.isEmpty else {
@@ -118,12 +118,15 @@ public actor SyncScheduler {
 	}
 
 	/// アカウントを消すときに呼ぶ。もう一度動かすには作り直す。
-	public func stop() {
+	/// 動いている同期が終わるまで戻らない。戻った後は、保存先とパスワードを消してよい。
+	public func stop() async {
 		stopped = true
 		status = .idle
 		waiting?.cancel()
 		waiting = nil
-		loop?.cancel()
+		let running = loop
+		running?.cancel()
+		_ = await running?.result
 	}
 
 	private func attempt() async throws {
@@ -136,6 +139,7 @@ public actor SyncScheduler {
 	private func run() async throws {
 		defer { loop = nil }
 		repeat {
+			if stopped { return status = .idle }
 			requested = false
 			status = .syncing
 			let outcome: SyncOutcome
