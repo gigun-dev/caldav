@@ -92,7 +92,7 @@ extension RepeatRule {
 		let earliest = max(start.date, limit)
 		// 暦は 400 年で一巡するので、その間隔倍までに来なければ、もう来ない。年は 4 桁までしか書けない(RFC 5545 §3.3.4)。
 		let calendar = Calendar.gregorian(start.timeZone)
-		let last = min(earliest.addingTimeInterval(400 * 366 * 86400 * Double(pattern.interval)), calendar.date(iCalendar: "99991231") ?? .distantFuture)
+		let last = min(earliest.addingTimeInterval(400 * 366 * 86400 * Double(pattern.interval)), calendar.date(iCalendar: "99991231T235959") ?? .distantFuture)
 		let end: Date = if case .on(let end) = end { min(end, last) } else { last }
 		var found: Date?
 		pattern.visit(after: earliest, until: end) { date in
@@ -176,10 +176,14 @@ extension RepeatRule {
 			let passed = max(0, Int(earliest.timeIntervalSince(start) / longestStep) - 1) * interval
 			if frequency == .hourly {
 				var date = start.addingTimeInterval(Double(passed) * 3600)
-				while date <= end {
-					// 夏時間が終わる日に 2 度来る時刻は、どちらも 1 度目を指す(RFC 5545 §3.3.5、§3.3.10)。2 度目を別の回にしない。
-					let isFirst = calendar.date(iCalendar: calendar.iCalendarTime(date)) == date
-					if date > earliest, isFirst, !body(date) { return }
+				var previous = start
+				// 夏時間が終わる日に 2 度来る時刻は、どちらも 1 度目を指す(RFC 5545 §3.3.5、§3.3.10)。
+				// 2 度目をただ捨てると、2 時間おきなどで 1 度目を飛び越えたときに、その回がなくなる。
+				// 読み替えると数時間早まるので、終わりを少し過ぎた所まで見る。
+				while date <= end.addingTimeInterval(3 * 3600) {
+					let first = calendar.date(iCalendar: calendar.iCalendarTime(date)) ?? date
+					if first > previous, first > earliest, first <= end, !body(first) { return }
+					previous = max(previous, first)
 					date.addTimeInterval(Double(interval) * 3600)
 				}
 				return

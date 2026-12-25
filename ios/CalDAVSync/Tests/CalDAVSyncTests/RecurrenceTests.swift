@@ -64,6 +64,13 @@ private func day(_ day: String, _ lines: String...) -> TaskDocument {
 		#expect(document.value("DUE") == "20271107T023000")
 	}
 
+	@Test func `2 度来る時刻の 2 度目だけに当たる回も、飛ばさない`() throws {
+		let time = "TZID=America/New_York:20271107T003000"
+		var document = task(["DTSTART;\(time)", "DUE;\(time)", "RRULE:FREQ=HOURLY;INTERVAL=2"])
+		#expect(try document.complete(now: observed, device: tokyo) != nil)
+		#expect(document.value("DUE") == "20271107T013000")
+	}
+
 	@Test func `終わりの日にも回があれば、そこまでは進む`() throws {
 		var document = day("20261225", "RRULE:FREQ=DAILY;UNTIL=20261226")
 		#expect(try document.complete(now: observed, device: tokyo) != nil)
