@@ -102,13 +102,25 @@ private final class Pause: Sendable {
 		#expect(model.rows.map(\.title) == ["A", ""])
 		#expect(model.focused == .title(try #require(model.editing).href))
 		try type("B")
-		model.submitTitle()
+		model.submitTitle(try #require(model.editing).href)
 		try type("\n")
 		#expect(model.editing == nil)
 		#expect(model.focused == nil)
 		await settle()
 		#expect(try await titles() == ["A", "B"])
 		#expect(model.rows.map(\.title) == ["A", "B"])
+	}
+
+	@Test func `次の行へ移った後に前の行の改行がもう一度届いても、次の行を閉じない`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A")
+		let first = try #require(model.editing).href
+		model.submitTitle(first)
+		let second = try #require(model.editing).href
+		model.submitTitle(first)
+		#expect(second != first)
+		#expect(model.editing?.href == second)
+		#expect(model.focused == .title(second))
 	}
 
 	@Test func `途中の行で改行すると、題名を分けずにすぐ下へ挟む`() async throws {
@@ -358,7 +370,7 @@ private final class Pause: Sendable {
 	@Test func `空の新しい行の下へ動かしても、先頭に飛ばさない`() async throws {
 		await model.load()
 		model.addAtEnd(); try type("A\n"); try type("B\n"); try type("C"); model.focus(nil)
-		model.focus(.title(try href("A"))); model.submitTitle()
+		model.focus(.title(try href("A"))); model.submitTitle(try href("A"))
 		model.move(try href("C"), after: try #require(model.editing).href)
 		await settle()
 		#expect(model.rows.map(\.title) == ["A", "C", "B"])

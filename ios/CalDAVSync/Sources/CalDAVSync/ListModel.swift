@@ -83,7 +83,7 @@ public final class ListModel {
 			guard editing?.href == href, editing?.title != newValue else { return }
 			// 改行は題名に入らない。改行だけが増えたのは、次の行へ進む操作。貼り付けた文字の中の改行は空白にする。
 			if newValue.contains(where: \.isNewline) {
-				if isReturn(newValue, from: editing?.title ?? "") { return submitTitle() }
+				if isReturn(newValue, from: editing?.title ?? "") { return submitTitle(href) }
 				editing?.title = String(newValue.map { $0.isNewline ? " " : $0 })
 			} else {
 				editing?.title = newValue
@@ -128,9 +128,9 @@ public final class ListModel {
 		if !wasBlank { open(Draft(newIn: list.href, after: nil)) }
 	}
 
-	/// 題名の改行。保存して、すぐ下に次の行を開く。
-	public func submitTitle() {
-		guard let draft = editing else { return }
+	/// 題名の改行。保存して、すぐ下に次の行を開く。別の行に移った後に届いたものは捨てる。
+	public func submitTitle(_ href: String) {
+		guard let draft = editing, draft.href == href else { return }
 		commit()
 		focused = nil
 		if !draft.hasBlankTitle { open(Draft(newIn: list.href, after: draft.href)) }

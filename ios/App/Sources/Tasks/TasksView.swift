@@ -80,7 +80,7 @@ struct TasksView: View {
 			Button("取り消す") { withAnimation { model.performUndo() } }.keyboardShortcut("z").hidden()
 		}
 		.onChange(of: focus) { old, new in
-			// onSubmit では、次の行を開いた後に前の入力欄が外れる。それで次の行を閉じない。
+			// 次の行へ移った後に、前の入力欄が外れた知らせが届くことがある(onSubmit など)。移った先を閉じない。
 			if new == nil, old != model.focused { return }
 			if new != model.focused { model.focus(new) }
 		}
