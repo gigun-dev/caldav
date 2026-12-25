@@ -90,12 +90,15 @@ extension RepeatRule {
 		if case .count(let count) = end, count <= 1 { return nil }
 		let pattern = try Pattern(self, start: start)
 		let earliest = max(start.date, limit)
-		// 2 月 29 日のように間のあく規則でも見つかり、来る日のない規則でも一瞬で終わる長さ。
-		let last = earliest.addingTimeInterval(50 * 366 * 86400 + 8 * pattern.longestStep)
+		// 暦は 400 年で一巡するので、その間隔倍までに来なければ、もう来ない。年は 4 桁までしか書けない(RFC 5545 §3.3.4)。
+		let calendar = Calendar.gregorian(start.timeZone)
+		let last = min(earliest.addingTimeInterval(400 * 366 * 86400 * Double(pattern.interval)), calendar.date(iCalendar: "99991231") ?? .distantFuture)
 		let end: Date = if case .on(let end) = end { min(end, last) } else { last }
 		var found: Date?
 		pattern.visit(after: earliest, until: end) { date in
-			if !skipped.contains(date) { found = date }
+			// 夏時間が終わる日に 2 度来る時刻の 2 度目は、書くと 1 度目と同じになり、進まない。
+			let isWritable = !start.hasTime || calendar.date(iCalendar: calendar.iCalendarTime(date)) == date
+			if isWritable, !skipped.contains(date) { found = date }
 			return found == nil
 		}
 		return found
