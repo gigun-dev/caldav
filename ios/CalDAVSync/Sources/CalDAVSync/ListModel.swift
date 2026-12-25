@@ -309,8 +309,9 @@ public final class ListModel {
 		var next = stored.filter { !$0.isCompleted || lingering.contains($0.href) || $0.href == editing?.href }
 		if let editing {
 			// 編集している行は、届いた内容で順番が変わっても、消されていても、その場に残す。
-			let latest = next.firstIndex { $0.href == editing.href }.map { next.remove(at: $0) }
-			let index = rows.firstIndex { $0.href == editing.href }
+			let storedIndex = next.firstIndex { $0.href == editing.href }
+			let latest = storedIndex.map { next.remove(at: $0) }
+			let index = rows.firstIndex { $0.href == editing.href } ?? storedIndex
 				?? editing.after.flatMap { after in next.firstIndex { $0.href == after } }.map { $0 + 1 } ?? next.count
 			let row = latest ?? rows.first { $0.href == editing.href } ?? TaskRow(href: editing.href, document: editing.edited(now: now()))
 			next.insert(row, at: min(index, next.count))
