@@ -33,21 +33,11 @@ import Testing
 
 	@Test func `完了と取り消しで、3 項目が付いて外れる`() throws {
 		var doc = TaskDocument.new(uid: "a", title: "A", now: now)
-		try doc.setCompleted(true, now: now)
+		#expect(try doc.complete(now: now) == nil)
 		#expect(doc.properties(["STATUS", "PERCENT-COMPLETE", "COMPLETED"]).count == 3)
-		try doc.setCompleted(false, now: now)
+		doc.reopen(now: now)
 		#expect(doc.properties(["STATUS", "PERCENT-COMPLETE", "COMPLETED"]) == ["STATUS:NEEDS-ACTION"])
 		#expect(doc.sortOrder == 819_765_685)
-	}
-
-	@Test(arguments: [
-		["RRULE:FREQ=DAILY"],
-		["DTSTART;VALUE=DATE:20270101", "RDATE;VALUE=DATE:20270105,20270109"],
-		["END:VTODO", "BEGIN:VTODO", "UID:a", "RECURRENCE-ID:20270101T000000Z", "SUMMARY:1 回だけ"],
-	])
-	func `繰り返しは、残りの回を消さないよう完了を断る`(_ lines: [String]) {
-		var doc = TaskDocument(ics("a", ["SUMMARY:A"] + lines))
-		#expect(throws: TaskEditError.recurringCompletionUnsupported) { try doc.setCompleted(true, now: now) }
 	}
 
 	@Test func `見た目が同じ文字でも、表し方が違えば別の内容として扱う`() {

@@ -438,6 +438,11 @@ COMPLETED)」を実装する**(拒否ではなく iOS 忠実に)。
 > (application/usecases/recurring-completion.ts)は常に2 PUT(スナップショット +
 > 前進マスター)を行うよう均一化した。STATUS の決定(NEEDS-ACTION か COMPLETED か)は
 > `seriesEnded` を見て呼び出し側が行う。
+> **⚠️ 2026-12-25 訂正(iOS 27.3 の純正で実測)**: この「確定」は、chat から(つまりサーバーの実装で)完了した項目を
+> 見たもので、純正が完了したときの PUT ではない。純正で完了すると、最終 occurrence は**スナップショットを作らず、
+> マスターをその場で COMPLETED にする**(DTSTART/DUE も RRULE も不変)。期限を過ぎた回からは**今より後の最初の回**へ進み、
+> COUNT は完了ごとに 1 減る。詳細は [19](19-ios-client-recurring-completion.md)。サーバー側の実装は、まだ合わせていない。
+>
 > **COUNT 最終回の RRULE 扱いは実機未検証の推定**: 今回実機実測できたのは UNTIL 系列のみで、
 > COUNT 由来で今回が最後だった occurrence(`rrule.count <= 1`)の RRULE 書き戻しは、UNTIL 系列と
 > 平仄を合わせて「count を減算せず不変に保つ」という推定を採用している(可逆な判断。

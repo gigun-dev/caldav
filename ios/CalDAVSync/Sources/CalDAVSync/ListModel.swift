@@ -41,8 +41,12 @@ public final class ListModel {
 	@ObservationIgnored private var lingering: Set<String> = []
 	@ObservationIgnored private var lingerTimer: Task<Void, any Error>?
 	@ObservationIgnored private var deletedText: [String: String] = [:]
+	/// 最後の完了で次の回へ進んだなら、その記録。
+	@ObservationIgnored private var advanced: Advance?
+	/// 最後に完了した行の、完了する前の姿。
+	@ObservationIgnored private var completedRow: TaskRow?
 	/// 削除の取り消しは保存の後に出すので、その間に始まった新しい操作の取り消しを上書きしないよう数える。
-	@ObservationIgnored private var undoRevision = 0
+	public private(set) var undoRevision = 0
 
 	/// `onEdit` は、送るべき変更を保存した後に呼ばれる。
 	public init(
@@ -183,20 +187,54 @@ public final class ListModel {
 		guard list.isWritable else { return }
 		if editing?.href == href { focus(nil) }
 		guard let i = rows.firstIndex(where: { $0.href == href }) else { return }
-		let completed = !rows[i].isCompleted
-		if completed, rows[i].isRecurring { return problem = .recurringCompletionUnsupported }
-		setCompleted(href, completed)
+		if rows[i].isCompleted {
+			undoRevision += 1
+			undo = nil
+			return reopen(href)
+		}
+		let (date, row) = (now(), rows[i])
+		var document = TaskDocument(row.text)
+		do {
+			if try document.complete(now: date) != nil {
+				// 次の回になった行は、消えずにその場に残る。
+				rows[i] = TaskRow(href: href, document: document, hasConflict: row.hasConflict)
+			} else {
+				rows[i].isCompleted = true
+				lingering.insert(href)
+				startLingering()
+			}
+		} catch { return problem = .recurringCompletionUnsupported }
 		undoRevision += 1
-		undo = completed ? .completion(href) : nil
+		undo = .completion(href)
+		completedRow = row
+		save { [store] in
+			self.advanced = nil
+			do { self.advanced = try await store.complete(href, now: date) } catch is TaskEditError {
+				// 画面に出した後で、次の回を決められない内容が届いていた。
+				if self.undo == .completion(href) { self.undo = nil }
+				self.problem = .recurringCompletionUnsupported
+				return false
+			}
+			return true
+		}
 	}
 
-	private func setCompleted(_ href: String, _ completed: Bool) {
-		if let i = rows.firstIndex(where: { $0.href == href }) { rows[i].isCompleted = completed }
-		if completed { lingering.insert(href) } else { lingering.remove(href) }
+	/// `undoing` は、最後の完了の取り消し。次の回へ進んでいたら、前の回へ戻す。
+	private func reopen(_ href: String, undoing: Bool = false) {
+		if let i = rows.firstIndex(where: { $0.href == href }) {
+			if undoing, let completedRow, completedRow.href == href { rows[i] = completedRow } else { rows[i].isCompleted = false }
+		}
+		lingering.remove(href)
 		startLingering()
 		let date = now()
 		save { [store] in
-			try await store.edit(href) { try $0.setCompleted(completed, now: date) }
+			// 次の回へ進んだかどうかは、完了を保存したときに決まる。保存は順に行うので、ここでは決まっている。
+			if undoing, let advance = self.advanced, advance.href == href {
+				self.advanced = nil
+				try await store.undo(advance, now: date)
+			} else {
+				try await store.edit(href) { $0.reopen(now: date) }
+			}
 			return true
 		}
 	}
@@ -259,7 +297,7 @@ public final class ListModel {
 		guard let action = undo else { return }
 		undo = nil
 		switch action {
-		case .completion(let href): setCompleted(href, false)
+		case .completion(let href): reopen(href, undoing: true)
 		case .deletion(let href):
 			guard let text = deletedText.removeValue(forKey: href) else { return }
 			let list = list.href

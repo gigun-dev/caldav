@@ -32,7 +32,7 @@ struct TestServer {
 			let done = value("STATUS") == "COMPLETED" ? "✓" : ""
 			found.append((value("X-APPLE-SORT-ORDER").flatMap { Int($0) } ?? .max, done + (value("SUMMARY") ?? "")))
 		}
-		return found.sorted { $0.0 < $1.0 }.map(\.1)
+		return found.sorted { $0 < $1 }.map(\.1)
 	}
 
 	/// 題名の項目の全文。
@@ -42,6 +42,14 @@ struct TestServer {
 			if text.contains("SUMMARY:\(title)\r\n") { return text }
 		}
 		return nil
+	}
+
+	/// 毎日の繰り返しで、期日は 3 日前。
+	func addOverdueDaily(_ title: String) async throws {
+		let day = Date(timeIntervalSinceNow: -3 * 86400).formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+		let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VTODO", "UID:\(title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(title)",
+			"DTSTART;VALUE=DATE:\(day)", "DUE;VALUE=DATE:\(day)", "RRULE:FREQ=DAILY", "END:VTODO", "END:VCALENDAR", ""]
+		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
 	}
 
 	func rename(_ title: String, to new: String) async throws {
