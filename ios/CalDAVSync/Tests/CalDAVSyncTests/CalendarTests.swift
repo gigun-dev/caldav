@@ -79,6 +79,11 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 		#expect(try shown(vevent(night, "DURATION:P1D"), "20270313", "20270314", device: newYork) == ["20270313T2200/20270314T2200"])
 	}
 
+	@Test(arguments: ["COUNT=4", "UNTIL=20271107T083000Z"]) func 夏時間が終わる日に2度来る時刻は1回と数える(_ end: String) throws {
+		let hourly = vevent("DTSTART;TZID=America/New_York:20271107T003000", "DURATION:PT10M", "RRULE:FREQ=HOURLY;\(end)")
+		#expect(try shown(hourly, "20271107", "20271108", device: newYork).map { String($0.prefix(13)) } == ["20271107T0030", "20271107T0130", "20271107T0230", "20271107T0330"])
+	}
+
 	@Test(arguments: ["RRULE:FREQ=YEARLY;BYWEEKNO=20", "RRULE:FREQ=MINUTELY", "RRULE:FREQ=DAILY;BYHOUR=9,10", "RDATE;VALUE=PERIOD:20270105T000000Z/PT1H"])
 	func 計算できない繰り返しは最初の回だけを出して知らせる(_ rule: String) throws {
 		let text = vevent("DTSTART;TZID=Asia/Tokyo:20270104T090000", rule)
