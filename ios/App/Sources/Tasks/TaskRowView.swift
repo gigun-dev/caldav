@@ -23,7 +23,7 @@ struct TaskRowView: View {
 				TextField("題名", text: $model[title: row.href], prompt: Text(verbatim: ""), axis: .vertical)
 					.focused(focus, equals: .title(row.href))
 					// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
-					.onSubmit { model.submitTitle() }
+					.onSubmit { model.submitTitle(row.href) }
 					.foregroundStyle(row.isCompleted ? .secondary : .primary)
 				if isEditing || !row.notes.isEmpty {
 					TextField("メモ", text: $model[notes: row.href], prompt: Text("メモを追加"), axis: .vertical)
