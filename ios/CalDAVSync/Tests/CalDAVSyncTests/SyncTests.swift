@@ -290,11 +290,13 @@ struct RealServerTests {
 		let address = try ServerAddress(server: url, userName: "u")
 		let transport = address.transport { "p" }
 		let account = try await AccountDiscovery(address: address, transport: transport).run()
-		#expect(account.lists.map(\.href) == [list])
+		let both = ["/dav/calendars/u/calendar/", list]
+		#expect(account.lists.map(\.href) == both)
+		#expect(account.lists.map(\.holdsEvents) == [true, false])
 		let store = try TaskStore(path: ":memory:")
 		let sync = AccountSync(store: store, transport: transport, home: account.home)
 		#expect(try await sync.sync() == .finished)
-		#expect(try await store.lists().map(\.href) == [list])
+		#expect(try await store.lists().map(\.href) == both)
 
 		await #expect(throws: AccountSetupError.wrongCredentials) {
 			try await AccountDiscovery(address: address, transport: address.transport { "x" }).run()
