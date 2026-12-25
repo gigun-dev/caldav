@@ -6,6 +6,7 @@ struct TasksView: View {
 	private let list: TaskList
 	@State private var model: ListModel
 	@State private var conflicted: TaskRow?
+	@State private var detailed: TaskRow?
 	@FocusState private var focus: ListModel.Field?
 	private let refresh: () async -> Void
 
@@ -22,6 +23,10 @@ struct TasksView: View {
 					// 先に確定する。後から確定すると、選んだ内容を書きかけで上書きする。
 					model.focus(nil)
 					conflicted = row
+				} showDetails: {
+					// 書きかけも含めた内容で開く。
+					model.focus(nil)
+					detailed = model.rows.first { $0.href == row.href }
 				}
 					.swipeActions(edge: .trailing, allowsFullSwipe: true) {
 						Button("削除", systemImage: "trash", role: .destructive) { withAnimation { model.delete(row.href) } }
@@ -89,6 +94,7 @@ struct TasksView: View {
 		.onDisappear { model.focus(nil) }
 		.task { await model.run() }
 		.sheet(item: $conflicted) { ConflictView(row: $0, model: model) }
+		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list) { model.save($0, for: row) } }
 		.alert(model.problem == .notSaved ? "保存できませんでした" : "繰り返しのリマインダーは、まだ完了にできません", isPresented: $model.hasProblem) {} message: {
 			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回へ進める処理を用意しています。")
 		}

@@ -36,6 +36,14 @@ public struct TaskDocument: Sendable {
 			return ""
 		}
 
+		func parameter(_ name: String) -> String? {
+			var quoted = false, parts = [""]
+			for c in logical.dropLast(value.count + 1) {
+				if c == "\"" { quoted.toggle() } else if c == ";", !quoted { parts.append("") } else { parts[parts.count - 1].append(c) }
+			}
+			return parts.dropFirst().first { $0.uppercased().hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) }
+		}
+
 		/// RFC 5545 §3.1: 1 行は改行を除いて 75 オクテットまで。文字の途中では折らない。
 		private static func fold(_ line: String) -> String {
 			var out = "", width = 0
@@ -122,6 +130,33 @@ public struct TaskDocument: Sendable {
 		taskLineIndices.map { lines[$0] }.filter { names.contains($0.name) }
 	}
 
+	// MARK: 通知
+
+	/// 最初の VTODO の中の VALARM と、その VTODO の終わり。
+	private var alarmLayout: (alarms: [Range<Int>], end: Int?) {
+		var found: [Range<Int>] = [], stack: [String] = [], start = 0
+		for (i, line) in lines.enumerated() {
+			if line.name == "BEGIN" {
+				if stack.last == "VTODO", line.value.uppercased() == "VALARM" { start = i }
+				stack.append(line.value.uppercased())
+			} else if line.name == "END" {
+				let closed = stack.popLast()
+				if closed == "VTODO" { return (found, i) }
+				if closed == "VALARM", stack.last == "VTODO" { found.append(start ..< i + 1) }
+			}
+		}
+		return (found, nil)
+	}
+
+	var alarms: [[Line]] { alarmLayout.alarms.map { Array(lines[$0]) } }
+
+	mutating func setAlarms(_ new: [[Line]]) {
+		let (old, end) = alarmLayout
+		guard let anchor = old.first?.lowerBound ?? end else { return }
+		for range in old.reversed() { lines.removeSubrange(range) }
+		lines.insert(contentsOf: new.joined(), at: anchor)
+	}
+
 	// MARK: 時間帯
 
 	private func timeZones() -> [String: [Line]] {
@@ -136,6 +171,12 @@ public struct TaskDocument: Sendable {
 			}
 		}
 		return zones
+	}
+
+	/// TZID を使う文書には、その定義が要る(RFC 5545 §3.6.5)。
+	mutating func addTimeZone(_ zone: TimeZone, around date: Date) {
+		guard timeZones()[zone.identifier] == nil, let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { return }
+		lines.insert(contentsOf: zone.definition(around: date).map { Line($0) }, at: begin)
 	}
 
 	/// 他の文書から日時を写したとき、その日時が指す VTIMEZONE も持ってくる。
@@ -198,9 +239,9 @@ extension TaskDocument {
 	public var isRecurring: Bool { taskCount > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }
 	/// 題名のほかに、消えると困る中身があるか。
 	var hasDetails: Bool {
-		let details = [FieldGroup.notes, .schedule, .url].flatMap(\.names) + ["LOCATION", "ATTACH", "CATEGORIES"]
-		return isRecurring || !properties(Set(details)).isEmpty || (value("PRIORITY").flatMap { Int($0) } ?? 0) > 0
-			|| lines.contains { $0.logical.uppercased() == "BEGIN:VALARM" }
+		let details = [FieldGroup.schedule, .url].flatMap(\.names) + ["LOCATION", "ATTACH", "CATEGORIES"]
+		return isRecurring || !notes.isEmpty || !properties(Set(details)).isEmpty || (value("PRIORITY").flatMap { Int($0) } ?? 0) > 0
+			|| !alarms.isEmpty
 	}
 	public var sortOrder: Int? { value("X-APPLE-SORT-ORDER").flatMap { Int($0) } }
 
@@ -212,7 +253,8 @@ extension TaskDocument {
 
 	public mutating func setNotes(_ notes: String, now: Date) {
 		guard !sameBytes(notes, self.notes) else { return }
-		setText("DESCRIPTION", notes)
+		// プロパティごと消すと、純正の端末には古いメモが残り、次の編集で戻ってくる(docs/modeling/06)。
+		if notes.isEmpty { replace(["DESCRIPTION"], with: [Line("DESCRIPTION:")]) } else { setText("DESCRIPTION", notes) }
 		touch(now)
 	}
 
@@ -235,16 +277,14 @@ extension TaskDocument {
 		replace([name], with: text.isEmpty ? [] : [Line("\(name):\(Self.escape(text))")])
 	}
 
-	private mutating func touch(_ now: Date) {
+	mutating func touch(_ now: Date) {
 		let stamp = Self.utc(now)
 		replace(["DTSTAMP"], with: [Line("DTSTAMP:\(stamp)")])
 		replace(["LAST-MODIFIED"], with: [Line("LAST-MODIFIED:\(stamp)")])
 	}
 
 	static func utc(_ date: Date) -> String {
-		let c = Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: date)
-		func two(_ n: Int?) -> String { let s = String(n ?? 0); return s.count < 2 ? "0" + s : s }
-		return "\(c.year ?? 0)\(two(c.month))\(two(c.day))T\(two(c.hour))\(two(c.minute))\(two(c.second))Z"
+		Calendar.gregorian(.gmt).iCalendarTime(date) + "Z"
 	}
 
 	/// RFC 5545 §3.3.11

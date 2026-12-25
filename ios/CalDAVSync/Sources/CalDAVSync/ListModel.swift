@@ -83,19 +83,13 @@ public final class ListModel {
 			guard editing?.href == href, editing?.title != newValue else { return }
 			// 改行は題名に入らない。改行だけが増えたのは、次の行へ進む操作。貼り付けた文字の中の改行は空白にする。
 			if newValue.contains(where: \.isNewline) {
-				if isReturn(newValue, from: editing?.title ?? "") { return submitTitle(href) }
-				editing?.title = String(newValue.map { $0.isNewline ? " " : $0 })
+				if newValue.isReturn(from: editing?.title ?? "") { return submitTitle(href) }
+				editing?.title = newValue.joinedLines
 			} else {
 				editing?.title = newValue
 			}
 			saveDraft()
 		}
-	}
-
-	/// 改行 1 つが、挿入されたか、選んだ文字と置き換わっただけか。
-	private func isReturn(_ new: String, from old: String) -> Bool {
-		let parts = new.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-		return parts.count == 2 && old.hasPrefix(parts[0]) && old.hasSuffix(parts[1]) && parts[0].count + parts[1].count <= old.count
 	}
 
 	public subscript(notes href: String) -> String {
@@ -143,6 +137,16 @@ public final class ListModel {
 		let index = draft.after.flatMap { after in rows.firstIndex { $0.href == after } }.map { $0 + 1 } ?? rows.count
 		rows.insert(TaskRow(href: draft.href, document: draft.edited(now: now())), at: index)
 		focused = .title(draft.href)
+	}
+
+	/// 詳細画面での編集を保存する。`row` は開いたときの行。
+	public func save(_ details: TaskDetails, for row: TaskRow) {
+		guard list.isWritable else { return }
+		var document = TaskDocument(row.text)
+		document.apply(details, now: now())
+		let (edited, list) = (document.text, list.href)
+		if let i = rows.firstIndex(where: { $0.href == row.href }) { rows[i] = TaskRow(href: row.href, document: document, hasConflict: rows[i].hasConflict) }
+		save { [store] in try await store.commit(edited, base: row.text, href: row.href, in: list) != .nothing }
 	}
 
 	private func commit() {

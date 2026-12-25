@@ -21,6 +21,7 @@
 | マルチユーザー + アイデンティティ | [13-multiuser-identity.md](13-multiuser-identity.md) | 方向性 A の設計の正・2階建て認証 / 自前 SIWA ファースト / A-1 スキーマ / 権限表 / R-7 |
 | iOS クライアントのリマインダー一覧 | [16-ios-client-reminder-list.md](16-ios-client-reminder-list.md) | 純正の一覧は操作ごとにどう動き、自作は何を同じにして何を変えるか |
 | iOS クライアントの直接同期 | [17-ios-client-sync.md](17-ios-client-sync.md) | 編集を失わずに端末とサーバーを揃えるには、何を保存し、失敗と競合をどう扱うか |
+| iOS クライアントのリマインダーの詳細 | [18-ios-client-reminder-details.md](18-ios-client-reminder-details.md) | 日時・通知・繰り返し・優先順位を、純正と同じ操作と同じ書き方で編集するには何が要るか |
 
 一次資料の RFC: 5545(iCalendar)/ 7986(拡張プロパティ)/ 4918(WebDAV)/
 4791(CalDAV)/ 6578(sync-collection)/ 6764(探索)/ 5397(current-user-principal)/

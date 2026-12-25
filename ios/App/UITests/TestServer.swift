@@ -35,6 +35,15 @@ struct TestServer {
 		return found.sorted { $0.0 < $1.0 }.map(\.1)
 	}
 
+	/// 題名の項目の全文。
+	func text(of title: String) async throws -> String? {
+		for path in try await paths() {
+			let text = try await send("GET", path).1
+			if text.contains("SUMMARY:\(title)\r\n") { return text }
+		}
+		return nil
+	}
+
 	func rename(_ title: String, to new: String) async throws {
 		for path in try await paths() {
 			let text = try await send("GET", path).1

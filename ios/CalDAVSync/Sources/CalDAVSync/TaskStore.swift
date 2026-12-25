@@ -219,21 +219,31 @@ public actor TaskStore {
 				}
 				return .saved
 			}
-			var item = try item(draft.href) ?? StoredItem(href: draft.href, list: draft.list)
-			if draft.hasBlankTitle, !TaskDocument(base).title.isEmpty, let current = item.current,
+			if draft.hasBlankTitle, !TaskDocument(base).title.isEmpty, var item = try item(draft.href), let current = item.current,
 				!edited.hasDetails, !TaskDocument(current).hasDetails {
 				item.current = nil
 				try save(item)
 				return .deleted(text: current)
 			}
-			if sameBytes(edited.text, base) { return .nothing }
-			// 編集している間に他の端末が消していた。書いた内容を失わないよう、項目を残す。
-			let merged = item.current == nil ? MergeResult(text: edited.text) : merge(base: base, local: edited.text, remote: item.current)
-			item.current = merged.text
-			try save(item)
-			try record(merged.alternatives, for: item.href)
-			return .saved
+			return try combine(edited.text, base: base, href: draft.href, list: draft.list)
 		}
+	}
+
+	/// 詳細画面での編集を確定する。`base` は、開いたときに見えていた全文。
+	@discardableResult
+	public func commit(_ edited: String, base: String, href: String, in list: String) throws -> CommitResult {
+		try db.transaction { try combine(edited, base: base, href: href, list: list) }
+	}
+
+	private func combine(_ edited: String, base: String, href: String, list: String) throws -> CommitResult {
+		if sameBytes(edited, base) { return .nothing }
+		var item = try item(href) ?? StoredItem(href: href, list: list)
+		// 編集している間に他の端末が消していた。書いた内容を失わないよう、項目を残す。
+		let merged = item.current == nil ? MergeResult(text: edited) : merge(base: base, local: edited, remote: item.current)
+		item.current = merged.text
+		try save(item)
+		try record(merged.alternatives, for: item.href)
+		return .saved
 	}
 
 	/// `after` の下へ動かす。nil は先頭。
@@ -319,9 +329,7 @@ public actor TaskStore {
 			case .field(let name, let lines):
 				guard let group = FieldGroup(rawValue: name), let current = item.current else { return }
 				var document = TaskDocument(current)
-				let new = lines.map { TaskDocument.Line($0) }
-				document.replace(group.names, with: new)
-				if let confirmed = item.confirmed { document.addTimeZones(from: TaskDocument(confirmed.text), usedBy: new) }
+				document.restore(group, lines, zonesFrom: item.confirmed.map { TaskDocument($0.text) })
 				item.current = document.text
 			}
 			try save(item)

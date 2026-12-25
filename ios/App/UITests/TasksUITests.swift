@@ -165,4 +165,54 @@ final class TasksUITests: XCTestCase {
 		done.tap()
 		try await expectServer(["Draft!"])
 	}
+
+	private func openDetails(of title: String) {
+		row(title).tap()
+		let button = app.buttons["詳細を編集"].firstMatch
+		XCTAssert(button.waitForExistence(timeout: 5))
+		button.tap()
+		XCTAssert(app.navigationBars["詳細"].waitForExistence(timeout: 5))
+	}
+
+	/// 値がない行では、切り替えの読み上げの枠が行全体に広がる。つまみは右端にある。
+	private func turn(_ title: String) {
+		app.switches[title].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+	}
+
+	private func choose(_ option: String, for title: String) {
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.tap()
+		app.buttons[option].firstMatch.tap()
+	}
+
+	func test詳細で時刻と繰り返しと優先順位を決めて保存する() async throws {
+		write("Alpha")
+		openDetails(of: "Alpha")
+		choose("高", for: "優先順位")
+		turn("時刻")
+		XCTAssert(app.pickerWheels.firstMatch.waitForExistence(timeout: 3))
+		choose("平日", for: "繰り返し")
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(app.staticTexts["優先順位: 高"].waitForExistence(timeout: 5))
+		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '平日'")).firstMatch.exists)
+		var text = ""
+		for _ in 0 ..< 50 where !text.contains("PRIORITY:1") {
+			text = try await server.text(of: "Alpha") ?? ""
+			try await Task.sleep(for: .milliseconds(200))
+		}
+		for part in ["PRIORITY:1", "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "DUE;TZID=", "BEGIN:VTIMEZONE", "BEGIN:VALARM"] { XCTAssert(text.contains(part), part) }
+	}
+
+	func test詳細を閉じるときは変更を捨ててよいか確かめる() async throws {
+		write("Alpha")
+		openDetails(of: "Alpha")
+		turn("日付")
+		app.buttons["キャンセル"].firstMatch.tap()
+		app.buttons["変更内容を破棄"].firstMatch.tap()
+		XCTAssert(app.navigationBars["詳細"].waitForNonExistence(timeout: 5))
+		XCTAssertFalse(app.staticTexts["今日"].exists)
+		// 何も変えていなければ、確かめずに閉じる。
+		openDetails(of: "Alpha")
+		app.buttons["キャンセル"].firstMatch.tap()
+		XCTAssert(app.navigationBars["詳細"].waitForNonExistence(timeout: 5))
+	}
 }
