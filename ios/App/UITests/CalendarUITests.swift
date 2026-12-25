@@ -102,4 +102,49 @@ final class CalendarUITests: XCTestCase {
 		XCTAssert(event("New").waitForExistence(timeout: 10))
 		XCTAssertFalse(event("Early").exists)
 	}
+
+	private var back: XCUIElement { app.navigationBars.buttons["戻る"].firstMatch }
+	private func expectTitle(_ month: Date, file: StaticString = #filePath, line: UInt = #line) {
+		let format = Date.FormatStyle.dateTime.locale(Locale(identifier: "ja_JP"))
+		let title = "\(month.formatted(format.year()))、\(month.formatted(format.month(.wide)))"
+		XCTAssert(app.navigationBars.descendants(matching: .any)[title].firstMatch.waitForExistence(timeout: 5), title, file: file, line: line)
+	}
+
+	func test月の日を押すとその日が開き戻ると月が見える() {
+		XCTAssert(event("Early").waitForExistence(timeout: 10))
+		back.tap()
+		expectTitle(.now)
+		let today = app.buttons[label(0)].firstMatch
+		XCTAssert(today.wait(for: \.isHittable, toEqual: true, timeout: 5))
+		XCTAssertEqual(today.value as? String, "Early、Side、Late")
+		let other = Calendar.current.component(.day, from: .now) > 1 ? -1 : 1
+		app.buttons[label(other)].firstMatch.tap()
+		XCTAssert(back.waitForExistence(timeout: 5))
+		expectDay(other)
+		// 右へ送ると前の日へ移る。戻る操作と取り違えて、月の画面に出ないこと。
+		app.swipeRight()
+		expectDay(other - 1)
+		XCTAssert(back.exists)
+	}
+
+	func test月を送ると離れた月の予定も見え今日で戻る() async throws {
+		XCTAssert(event("Early").waitForExistence(timeout: 10))
+		XCUIDevice.shared.press(.home)
+		try await server.setEvents([("Weekly", "0900", "1000")], repeating: "FREQ=WEEKLY")
+		app.activate()
+		XCTAssert(event("Weekly").waitForExistence(timeout: 10))
+		back.tap()
+		expectTitle(.now)
+		let today = app.buttons[label(0)].firstMatch, top = today.frame.minY
+		for _ in 0 ..< 6 { app.swipeUp(velocity: .fast) }
+		XCTAssertFalse(today.exists && today.isHittable)
+		// 先に読んだ範囲の外の月にも、予定が出ること。
+		let ahead = app.buttons.matching(NSPredicate(format: "label CONTAINS '曜日' AND value BEGINSWITH 'Weekly'")).firstMatch
+		XCTAssert(ahead.waitForExistence(timeout: 10))
+		app.buttons["今日"].firstMatch.tap()
+		expectTitle(.now)
+		XCTAssert(today.wait(for: \.isHittable, toEqual: true, timeout: 5))
+		let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in abs(today.frame.minY - top) < 2 }, object: nil)
+		XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed, "\(today.frame.minY) \(top)")
+	}
 }

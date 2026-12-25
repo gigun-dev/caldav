@@ -1,100 +1,78 @@
 import CalDAVSync
 import SwiftUI
 
-/// 日の画面。仕様は docs/modeling/20 の 3 節。
+/// 月の画面と、その上に重なる日の画面。仕様は docs/modeling/20。
 struct CalendarView: View {
+	private enum Screen: Hashable { case day }
+
 	private let account: Account
 	private let showReminders: () -> Void
 	private let enterPassword: () -> Void
 	@State private var model: CalendarModel
-	@State private var position = ScrollPosition(edge: .top)
-	@State private var visible = VisibleSpan()
-	/// 横に送って見えている日。
-	@State private var page: Int?
+	@State private var path = [Screen.day]
 	@State private var isChoosingCalendars = false
 	@State private var isShowingIncomplete = false
+	@State private var today = Date.now
 	private let days = DayIndex()
 
 	private static let hiddenKey = "hiddenCalendars"
 
 	init(account: Account, showReminders: @escaping () -> Void, enterPassword: @escaping () -> Void) {
 		(self.account, self.showReminders, self.enterPassword) = (account, showReminders, enterPassword)
-		let model = CalendarModel(store: account.store, hidden: Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? []))
-		_model = State(initialValue: model)
-		_page = State(initialValue: days.index(model.selected))
+		_model = State(initialValue: CalendarModel(store: account.store, hidden: Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? [])))
 	}
 
-	private var schedule: DaySchedule { model.agenda.days[model.selected] ?? DaySchedule() }
-	private var tints: [String: Color] { Dictionary(uniqueKeysWithValues: account.lists.map { ($0.href, $0.tint) }) }
-
 	var body: some View {
-		NavigationStack {
-			ScrollView {
-				pager.frame(height: DayMetrics.height)
-			}
-			.scrollPosition($position)
-			.onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { geometry in
-				let top = geometry.visibleRect.minY + geometry.contentInsets.top
-				return top ... max(top, geometry.visibleRect.maxY)
-			} action: { visible.range = $1 }
-			.overlay { HiddenBlockLines(blocks: schedule.timed, visible: visible, tints: tints) }
-			.safeAreaBar(edge: .top, spacing: 0) { header }
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar { toolbar }
-			.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: calendars, hidden: model.hidden, setHidden: setHidden) }
-			.sheet(isPresented: $isShowingIncomplete) { IncompleteEventsView(events: model.agenda.incomplete) }
+		let tints = Dictionary(uniqueKeysWithValues: account.lists.map { ($0.href, $0.tint) })
+		let notice = AccountNotice(account: account, enterPassword: enterPassword)
+		let bar = CalendarBar(hasIncomplete: !model.agenda.incomplete.isEmpty, showIncomplete: { isShowingIncomplete = true }, chooseCalendars: { isChoosingCalendars = true }, showReminders: showReminders)
+		NavigationStack(path: $path) {
+			MonthView(model: model, days: days, tints: tints, notice: notice, bar: bar) { path = [.day] }
+				.navigationDestination(for: Screen.self) { _ in DayView(model: model, days: days, tints: tints, notice: notice, bar: bar) }
 		}
-		.onAppear { scrollToNow() }
+		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: account.lists.filter(\.holdsEvents), hidden: model.hidden, setHidden: setHidden) }
+		.sheet(isPresented: $isShowingIncomplete) { IncompleteEventsView(events: model.agenda.incomplete) }
+		.environment(\.today, today)
+		.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in today = .now }
 		.task { await model.run() }
 	}
 
-	private var calendars: [TaskList] { account.lists.filter(\.holdsEvents) }
-
-	private var pager: some View {
-		ScrollView(.horizontal) {
-			LazyHStack(spacing: 0) {
-				ForEach(days.range, id: \.self) { index in
-					let day = days.date(index)
-					DayTimeline(day: day, blocks: model.agenda.days[day]?.timed ?? [], tints: tints).containerRelativeFrame(.horizontal)
-				}
-			}
-			.scrollTargetLayout()
-		}
-		.scrollTargetBehavior(.paging)
-		.scrollIndicators(.hidden)
-		.follows(days.index(model.selected), position: $page) { select(days.date($0)) }
+	private func setHidden(_ hidden: Set<String>) {
+		UserDefaults.standard.set(hidden.sorted(), forKey: Self.hiddenKey)
+		Task { await model.setHidden(hidden) }
 	}
+}
 
-	private var header: some View {
-		VStack(spacing: 0) {
-			WeekStrip(days: days, selected: model.selected, select: select)
-			AccountNotice(account: account, enterPassword: enterPassword).font(.footnote).padding(.bottom, 6)
-			Divider()
-			if !schedule.allDay.isEmpty {
-				AllDayEvents(events: schedule.allDay, tints: tints).id(model.selected)
-				Divider()
-			}
-		}
-	}
+extension EnvironmentValues {
+	/// 今日。画面を出したまま日付が変わっても、今日の印を移す。
+	@Entry var today = Date.now
+}
 
-	@ToolbarContentBuilder private var toolbar: some ToolbarContent {
+/// どちらの画面にも出す、見出しと下の帯。
+struct CalendarBar {
+	let hasIncomplete: Bool
+	let showIncomplete: () -> Void
+	let chooseCalendars: () -> Void
+	let showReminders: () -> Void
+
+	@ToolbarContentBuilder func content(month: Date, showToday: @escaping (Date) -> Void) -> some ToolbarContent {
 		ToolbarItem(placement: .principal) {
 			HStack(spacing: 4) {
-				Text(model.selected, format: .dateTime.year()).foregroundStyle(.tertiary)
-				Text(model.selected, format: .dateTime.month(.wide))
+				Text(month, format: .dateTime.year()).foregroundStyle(.tertiary)
+				Text(month, format: .dateTime.month(.wide))
 			}
 			.font(.title2.bold())
 			.accessibilityElement(children: .combine)
 			.accessibilityAddTraits(.isHeader)
 		}
-		if !model.agenda.incomplete.isEmpty {
+		if hasIncomplete {
 			ToolbarItem(placement: .topBarTrailing) {
-				Button("繰り返しを表示できない予定", systemImage: "exclamationmark.triangle") { isShowingIncomplete = true }.tint(.orange)
+				Button("繰り返しを表示できない予定", systemImage: "exclamationmark.triangle", action: showIncomplete).tint(.orange)
 			}
 		}
 		ToolbarItem(placement: .bottomBar) {
 			TimelineView(.everyMinute) { context in
-				Button { select(context.date); withAnimation { scrollToNow() } } label: {
+				Button { showToday(context.date) } label: {
 					VStack(spacing: 0) {
 						Text(context.date, format: .dateTime.weekday(.abbreviated)).font(.system(size: 9, weight: .semibold))
 						Text(context.date, format: .verbatim("\(day: .defaultDigits)", timeZone: .current, calendar: .current)).font(.system(size: 16, weight: .medium))
@@ -105,27 +83,13 @@ struct CalendarView: View {
 		}
 		ToolbarSpacer(.flexible, placement: .bottomBar)
 		ToolbarItemGroup(placement: .bottomBar) {
-			Button("カレンダー", systemImage: "calendar") { isChoosingCalendars = true }
+			Button("カレンダー", systemImage: "calendar", action: chooseCalendars)
 			Button("リマインダー", systemImage: "checklist", action: showReminders)
 		}
 	}
-
-	private func select(_ day: Date) {
-		guard !days.calendar.isDate(day, inSameDayAs: model.selected) else { return }
-		model.select(day)
-	}
-
-	private func setHidden(_ hidden: Set<String>) {
-		UserDefaults.standard.set(hidden.sorted(), forKey: Self.hiddenKey)
-		Task { await model.setHidden(hidden) }
-	}
-
-	private func scrollToNow() {
-		position.scrollTo(y: max(0, DayMetrics.y(DayMetrics.minute(.now)) - 200))
-	}
 }
 
-/// 日の画面を、日の通し番号で送る。
+/// 日・週・月の通し番号。
 struct DayIndex {
 	let calendar: Calendar = {
 		var calendar = Calendar(identifier: .gregorian)
@@ -145,6 +109,14 @@ struct DayIndex {
 	func date(_ index: Int) -> Date { calendar.date(byAdding: .day, value: index, to: origin).map(calendar.startOfDay) ?? origin }
 	func index(_ day: Date) -> Int { calendar.dateComponents([.day], from: origin, to: calendar.startOfDay(for: day)).day ?? 0 }
 	func week(_ index: Int) -> Int { Int((Double(index) / 7).rounded(.down)) }
+
+	/// 1900 年 1 月から 2100 年 12 月まで。
+	let months = -1200 ..< 1212
+	func month(_ index: Int) -> Date { calendar.date(from: DateComponents(year: 2000, month: 1 + index, day: 1)) ?? origin }
+	func monthIndex(_ day: Date) -> Int {
+		let parts = calendar.dateComponents([.year, .month], from: day)
+		return ((parts.year ?? 2000) - 2000) * 12 + (parts.month ?? 1) - 1
+	}
 }
 
 extension View {

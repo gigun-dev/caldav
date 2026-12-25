@@ -110,6 +110,29 @@ public actor EventLibrary {
 
 	/// `day` から `count` 日分。`hidden` のカレンダーは含まない。
 	public func agenda(from day: Date, count: Int, hidden: Set<String> = [], device: TimeZone = .current) async throws -> Agenda {
+		let calendar = Calendar.gregorian(device)
+		let first = calendar.startOfDay(for: day)
+		let days = (0 ..< count).compactMap { calendar.date(byAdding: .day, value: $0, to: first).flatMap { calendar.dateInterval(of: .day, for: $0) } }
+		var agenda = Agenda()
+		guard let last = days.last else { return agenda }
+		var occurrences: [EventOccurrence] = []
+		for (href, list, event) in try await events(hidden: hidden, device: device) {
+			occurrences += event.occurrences(in: DateInterval(start: first, end: last.end), href: href, list: list)
+			if event.isIncomplete { agenda.incomplete.append(.init(id: href, title: event.title)) }
+		}
+		for day in days { agenda.days[day.start] = DaySchedule(occurrences, on: day, calendar: calendar) }
+		return agenda
+	}
+
+	/// 週ごとの帯。鍵は `MonthWeek.id`。
+	func bars(in weeks: [MonthWeek], hidden: Set<String>, device: TimeZone) async throws -> [Date: MonthBars] {
+		let calendar = Calendar.gregorian(device)
+		guard let first = weeks.first?.id, let last = weeks.last?.days.last, let end = calendar.dateInterval(of: .day, for: last)?.end else { return [:] }
+		let occurrences = try await events(hidden: hidden, device: device).flatMap { $0.event.occurrences(in: DateInterval(start: first, end: end), href: $0.href, list: $0.list) }
+		return Dictionary(weeks.map { ($0.id, MonthBars(occurrences, in: $0, calendar: calendar)) }) { first, _ in first }
+	}
+
+	private func events(hidden: Set<String>, device: TimeZone) async throws -> [(href: String, list: String, event: CalendarEvent)] {
 		let texts = try await store.eventTexts()
 		// 終日の予定の日付は、端末の時間帯で決まる。
 		if device != self.device { (parsed, self.device) = ([:], device) }
@@ -119,19 +142,9 @@ public actor EventLibrary {
 			else { next[item.href] = (item.text, CalendarEvent(item.text, device: device)) }
 		}
 		parsed = next
-
-		let calendar = Calendar.gregorian(device)
-		let first = calendar.startOfDay(for: day)
-		let days = (0 ..< count).compactMap { calendar.date(byAdding: .day, value: $0, to: first).flatMap { calendar.dateInterval(of: .day, for: $0) } }
-		var agenda = Agenda()
-		guard let last = days.last else { return agenda }
-		var occurrences: [EventOccurrence] = []
-		for item in texts where !hidden.contains(item.list) {
-			guard let event = next[item.href]?.event else { continue }
-			occurrences += event.occurrences(in: DateInterval(start: first, end: last.end), href: item.href, list: item.list)
-			if event.isIncomplete { agenda.incomplete.append(.init(id: item.href, title: event.title)) }
+		return texts.compactMap { item in
+			guard !hidden.contains(item.list), let event = next[item.href]?.event else { return nil }
+			return (item.href, item.list, event)
 		}
-		for day in days { agenda.days[day.start] = DaySchedule(occurrences, on: day, calendar: calendar) }
-		return agenda
 	}
 }

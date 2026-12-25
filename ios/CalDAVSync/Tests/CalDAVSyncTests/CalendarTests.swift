@@ -194,6 +194,50 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 	}
 }
 
+@Suite struct MonthLayoutTests {
+	private static func calendar(_ firstWeekday: Int = 1) -> Calendar {
+		var calendar = Calendar.gregorian(tokyo)
+		calendar.firstWeekday = firstWeekday
+		return calendar
+	}
+
+	private static func bars(_ week: Int, _ events: [(String, String, String)]) -> MonthBars {
+		MonthBars(events.map { title, start, end in
+			EventOccurrence(id: title, href: title, list: "l", title: title, location: "", start: date(start), end: date(end), isAllDay: start.count == 8, isRecurring: false)
+		}, in: MonthWeek.weeks(of: date("20261201"), calendar: calendar())[week], calendar: calendar())
+	}
+	/// 「段 題名 始まりの日..終わりの日」。日は週の中の位置。
+	private static func text(_ bars: MonthBars) -> [String] {
+		bars.bars.map { "\($0.lane) \($0.id) \($0.days.lowerBound)..\($0.days.upperBound - 1)" }.sorted()
+	}
+
+	@Test func 月の変わり目の週は月ごとの段に分かれる() {
+		func shape(_ month: String, _ first: Int) -> [[Int]] { MonthWeek.weeks(of: date(month), calendar: Self.calendar(first)).map { [$0.column, $0.days.count] } }
+		#expect(shape("20261215", 1) == [[2, 5], [0, 7], [0, 7], [0, 7], [0, 5]])
+		#expect(shape("20270101", 1) == [[5, 2], [0, 7], [0, 7], [0, 7], [0, 7], [0, 1]])
+		#expect(shape("20270101", 2) == [[4, 3], [0, 7], [0, 7], [0, 7], [0, 7]])
+		// 日曜から始まる 28 日の月は、ちょうど 4 段。
+		#expect(shape("20260201", 1) == [[0, 7], [0, 7], [0, 7], [0, 7]])
+	}
+
+	@Test func 日をまたぐ予定は1本につながり終日と時刻の順に積む() {
+		let bars = Self.bars(4, [("会議", "20261228T090000", "20261228T100000"), ("夜勤", "20261228T220000", "20261229T060000"), ("終日", "20261228", "20261229"), ("旅行", "20261229", "20270102")])
+		#expect(Self.text(bars) == ["0 旅行 2..4", "0 終日 1..1", "1 夜勤 1..2", "2 会議 1..1"])
+		#expect(bars.more == [0, 0, 0, 0, 0])
+	}
+
+	@Test func 四件以上の日がある週は2段と残りの数にする() {
+		let many = (0 ..< 8).map { ("X\($0)", "20261221T0\($0)0000", "20261221T0\($0)3000") }
+		let bars = Self.bars(3, many + [("Y", "20261222T090000", "20261222T100000")])
+		#expect(Self.text(bars) == ["0 X0 1..1", "0 Y 2..2", "1 X1 1..1"])
+		#expect(bars.more == [0, 6, 0, 0, 0, 0, 0])
+	}
+
+	@Test func 夜の0時に終わる予定は次の日に出さない() {
+		#expect(Self.text(Self.bars(3, [("夜", "20261221T220000", "20261222T000000"), ("点", "20261222T000000", "20261222T000000")])) == ["0 夜 1..1", "0 点 2..2"].sorted())
+	}
+}
+
 @Suite struct CalendarSyncTests {
 	private let calendar = "/dav/calendars/u/calendar/"
 
@@ -241,13 +285,25 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 		try await store.replaceLists([TaskList(href: calendar, name: "c", holdsTasks: false, holdsEvents: true)])
 		let text = vevent("SUMMARY:毎週", "DTSTART;TZID=Asia/Tokyo:20270104T090000", "RRULE:FREQ=WEEKLY")
 		try await store.apply([.changed(href: calendar + "a.ics", ServerCopy(text: text, etag: "1"))], token: "1", present: nil, to: calendar)
-		let model = CalendarModel(store: store, hidden: [], now: date("20270104T120000"), device: tokyo)
+		let model = CalendarModel(store: store, hidden: [], now: date("20270104T120000"), device: tokyo, firstWeekday: 1)
 		await model.load()
 		#expect(model.agenda.days[model.selected]?.timed.count == 1)
 		model.select(date("20270607T150000"))
 		#expect(model.selected == date("20270607"))
 		for _ in 0 ..< 200 where model.agenda.days[model.selected] == nil { try await Task.sleep(for: .milliseconds(10)) }
 		#expect(model.agenda.days[model.selected]?.timed.count == 1)
+
+		// 月の画面は、選んだ日と別に送れる。
+		func titles(_ week: String) -> [String]? { model.bars[date(week)]?.bars.map(\.occurrence.title) }
+		await model.loadMonths()
+		#expect(titles("20270103") == ["毎週"])
+		for month in ["20270901", "20280301", "20290601"] { model.show(month: date(month)) }
+		for _ in 0 ..< 200 where titles("20290603") == nil { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(titles("20290603") == ["毎週"])
+		// 読んでいる途中なら、終わりを待たずに戻る。読み直した結果はその後に入る。
+		await model.setHidden([calendar])
+		for _ in 0 ..< 200 where titles("20290603") != [] { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(titles("20290603") == [])
 	}
 
 	@Test func 版1の保存先を内容を残したまま開く() async throws {
