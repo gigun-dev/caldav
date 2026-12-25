@@ -1,0 +1,45 @@
+import Foundation
+
+/// 別の端末の代わり。`bun run test/support/in-memory-server.ts` が動いていること。
+struct TestServer {
+	let url = ProcessInfo.processInfo.environment["CALDAV_TEST_URL"] ?? "http://127.0.0.1:18900"
+	private let list = "/dav/calendars/u/tasks/"
+
+	private func send(_ method: String, _ path: String, headers: [String: String] = [:], body: String? = nil) async throws -> (Int, String) {
+		var request = URLRequest(url: URL(string: url + path)!)
+		request.httpMethod = method
+		request.httpBody = body.map { Data($0.utf8) }
+		request.cachePolicy = .reloadIgnoringLocalCacheData
+		request.setValue("Basic " + Data("u:p".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+		for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+		let (data, response) = try await URLSession.shared.data(for: request)
+		return ((response as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
+	}
+
+	private func paths() async throws -> [String] {
+		let (_, body) = try await send("PROPFIND", list, headers: ["Depth": "1"])
+		return body.matches(of: /<d:href>([^<]+\.ics)<\/d:href>/).map { String($0.1) }
+	}
+
+	func removeAll() async throws { for path in try await paths() { _ = try await send("DELETE", path) } }
+
+	/// 並び順どおりの題名。
+	func items() async throws -> [String] {
+		var found: [(Int, String)] = []
+		for path in try await paths() {
+			let text = try await send("GET", path).1
+			func value(_ name: String) -> String? { text.split(whereSeparator: \.isNewline).first { $0.hasPrefix(name + ":") }.map { String($0.dropFirst(name.count + 1)) } }
+			let done = value("STATUS") == "COMPLETED" ? "✓" : ""
+			found.append((value("X-APPLE-SORT-ORDER").flatMap { Int($0) } ?? .max, done + (value("SUMMARY") ?? "")))
+		}
+		return found.sorted { $0.0 < $1.0 }.map(\.1)
+	}
+
+	func rename(_ title: String, to new: String) async throws {
+		for path in try await paths() {
+			let text = try await send("GET", path).1
+			guard text.contains("SUMMARY:\(title)\r\n") else { continue }
+			_ = try await send("PUT", path, headers: ["Content-Type": "text/calendar; charset=utf-8"], body: text.replacingOccurrences(of: "SUMMARY:\(title)\r\n", with: "SUMMARY:\(new)\r\n"))
+		}
+	}
+}
