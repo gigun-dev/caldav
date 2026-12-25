@@ -289,6 +289,18 @@ private final class Pause: Sendable {
 		#expect(try await store.draft(in: list) == nil)
 	}
 
+	@Test func `前からある行の書きかけは、開き直しても元の位置に出す`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A\n"); try type("B")
+		model.focus(nil)
+		await settle()
+		model.focus(.title(try #require(model.rows.first).href)); try type("A2")
+		await model.waitUntilSaved()
+		let next = ListModel(list: model.list, store: store, onEdit: {})
+		await next.load()
+		#expect(next.rows.map { next[title: $0.href] } == ["A2", "B"])
+	}
+
 	@Test func `リストがサーバーから消えても、書きかけを残す`() async throws {
 		await model.load()
 		model.addAtEnd(); try type("A")
