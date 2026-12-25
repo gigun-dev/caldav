@@ -155,6 +155,22 @@ private final class Pause: Sendable {
 		#expect(model.editing?.title == "A B")
 	}
 
+	@Test func `詳細を開いている間に届いた変更と、保存した変更を合わせる`() async throws {
+		try await receive("a", "SUMMARY:Alpha")
+		await settle()
+		let opened = try #require(model.rows.first)
+		var details = opened.details
+		details.priority = .high
+		details.due = Due(day: now)
+		try await receive("a", "SUMMARY:Alpha-server", etag: "2")
+		model.save(details, for: opened)
+		#expect(model.rows.first?.priority == .high)
+		await settle()
+		let row = try #require(model.rows.first)
+		#expect((row.title, row.priority, row.due) == ("Alpha-server", .high, details.due))
+		#expect(!row.hasConflict)
+	}
+
 	@Test func `題名を空にすると消し、取り消すと同じ URL に戻す`() async throws {
 		try await receive("a.ics", "SUMMARY:A")
 		await model.load()

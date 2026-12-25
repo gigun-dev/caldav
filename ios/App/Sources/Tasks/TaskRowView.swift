@@ -7,6 +7,7 @@ struct TaskRowView: View {
 	let tint: Color
 	let focus: FocusState<ListModel.Field?>.Binding
 	let showConflict: () -> Void
+	let showDetails: () -> Void
 
 	private var isEditing: Bool { model.editing?.href == row.href }
 
@@ -20,17 +21,21 @@ struct TaskRowView: View {
 			.font(.title2)
 			.foregroundStyle(row.isCompleted ? AnyShapeStyle(tint) : AnyShapeStyle(.tertiary))
 			VStack(alignment: .leading, spacing: 2) {
-				TextField("題名", text: $model[title: row.href], prompt: Text(verbatim: ""), axis: .vertical)
-					.focused(focus, equals: .title(row.href))
-					// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
-					.onSubmit { model.submitTitle(row.href) }
-					.foregroundStyle(row.isCompleted ? .secondary : .primary)
+				HStack(alignment: .firstTextBaseline, spacing: 4) {
+					if let mark = row.priority.mark { Text(mark).foregroundStyle(tint).accessibilityLabel(row.priority.spoken) }
+					TextField("題名", text: $model[title: row.href], prompt: Text(verbatim: ""), axis: .vertical)
+						.focused(focus, equals: .title(row.href))
+						// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
+						.onSubmit { model.submitTitle(row.href) }
+						.foregroundStyle(row.isCompleted ? .secondary : .primary)
+				}
 				if isEditing || !row.notes.isEmpty {
 					TextField("メモ", text: $model[notes: row.href], prompt: Text("メモを追加"), axis: .vertical)
 						.focused(focus, equals: .notes(row.href))
 						.font(.subheadline)
 						.foregroundStyle(.secondary)
 				}
+				if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
 				if let status = row.rejectedStatus {
 					Label("サーバーが受け付けませんでした(\(status))。内容はこの端末にあります", systemImage: "exclamationmark.triangle")
 						.font(.caption).foregroundStyle(.orange)
@@ -41,8 +46,51 @@ struct TaskRowView: View {
 				}
 			}
 			.disabled(!model.list.isWritable)
+			if isEditing {
+				Button("詳細を編集", systemImage: "info.circle", action: showDetails)
+					.labelStyle(.iconOnly).buttonStyle(.plain)
+					.disabled(model[title: row.href].allSatisfy(\.isWhitespace))
+			}
 		}
 		// 新しい行は、画面に出てからでないと入力欄を選べない。
 		.onAppear { if let field = model.focused, field.href == row.href { focus.wrappedValue = field } }
+	}
+}
+
+/// 期日と繰り返し。期限を過ぎたら赤くするので、開いたままでも 1 分ごとに見直す。
+private struct DueText: View {
+	let due: Due
+	let rule: RepeatRule?
+	let isCompleted: Bool
+
+	var body: some View {
+		TimelineView(.everyMinute) { context in
+			let day = due.text(now: context.date)
+			Group {
+				if let rule { Text("\(day)  \(Image(systemName: "repeat")) \(rule.text)") } else { Text(day) }
+			}
+			.font(.subheadline)
+			.foregroundStyle(!isCompleted && due.isOverdue(now: context.date) ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+		}
+	}
+}
+
+private extension Priority {
+	var mark: String? {
+		switch self {
+		case .none: nil
+		case .low: "!"
+		case .medium: "!!"
+		case .high: "!!!"
+		}
+	}
+
+	var spoken: LocalizedStringKey {
+		switch self {
+		case .none: ""
+		case .low: "優先順位: 低"
+		case .medium: "優先順位: 中"
+		case .high: "優先順位: 高"
+		}
 	}
 }

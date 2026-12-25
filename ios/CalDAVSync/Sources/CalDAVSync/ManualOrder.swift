@@ -49,15 +49,7 @@ extension TaskDocument {
 	var sortKey: (Int, String) { (sortEntry.value ?? .max, uid) }
 
 	var created: Date? {
-		guard let digits = value("CREATED"), digits.count == 16, digits.hasSuffix("Z") else { return nil }
-		let numbers = digits.dropLast().split(separator: "T").joined()
-		guard numbers.count == 14, let packed = Int(numbers) else { return nil }
-		func field(_ divisor: Int, _ modulus: Int) -> Int { packed / divisor % modulus }
-		var calendar = Calendar(identifier: .gregorian)
-		calendar.timeZone = .gmt
-		return calendar.date(from: DateComponents(
-			year: packed / 10_000_000_000, month: field(100_000_000, 100), day: field(1_000_000, 100),
-			hour: field(10000, 100), minute: field(100, 100), second: field(1, 100)
-		))
+		guard let value = value("CREATED"), value.count == 16, value.hasSuffix("Z") else { return nil }
+		return Calendar.gregorian(.gmt).date(iCalendar: value)
 	}
 }

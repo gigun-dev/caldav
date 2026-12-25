@@ -6,6 +6,9 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 	public internal(set) var notes: String
 	public internal(set) var isCompleted: Bool
 	public let isRecurring: Bool
+	public let priority: Priority
+	public let due: Due?
+	public let rule: RepeatRule?
 	/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
 	public let hasConflict: Bool
 	/// サーバーが受け付けなかったときの状態コード。
@@ -15,9 +18,14 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 	init(href: String, document: TaskDocument, hasConflict: Bool = false, rejectedStatus: Int? = nil) {
 		self.href = href
 		(title, notes, isCompleted, isRecurring) = (document.title, document.notes, document.isCompleted, document.isRecurring)
+		let details = document.details()
+		(priority, due, rule) = (details.priority, details.due, details.rule)
 		(self.hasConflict, self.rejectedStatus) = (hasConflict, rejectedStatus)
 		text = document.text
 	}
+
+	/// 詳細画面を開いたときの内容。
+	public var details: TaskDetails { TaskDocument(text).details() }
 }
 
 extension Conflict {

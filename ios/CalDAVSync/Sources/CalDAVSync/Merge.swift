@@ -7,6 +7,7 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 		case .title: ["SUMMARY"]
 		case .notes: ["DESCRIPTION"]
 		// 日時は組で扱う。片方の DTSTART ともう片方の DUE を混ぜると、開始が期日より後になりうる。
+		// 通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
 		case .schedule: ["DTSTART", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
 		case .url: ["URL"]
 		case .completion: ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
@@ -59,14 +60,15 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	var result = r
 	var alternatives: [Alternative] = [], changed = false
 	for group in FieldGroup.allCases {
-		let (bv, lv, rv) = (b.sorted(group), l.sorted(group), r.sorted(group))
+		let (bv, lv, rv) = (b.compared(group), l.compared(group), r.compared(group))
 		guard !sameBytes(lv, bv), !sameBytes(lv, rv) else { continue }
 		let lines = l.taskLines(group.names)
 		result.replace(group.names, with: lines)
 		result.addTimeZones(from: l, usedBy: lines)
+		if group == .schedule { result.setAlarms(l.alarms) }
 		changed = true
 		if group.isContent, !sameBytes(rv, bv) {
-			alternatives.append(.field(group: group.rawValue, lines: rv))
+			alternatives.append(.field(group: group.rawValue, lines: r.values(group)))
 		}
 	}
 	// 差が更新日時だけなら、送り直さずにサーバーの文書をそのまま使う。
@@ -79,11 +81,30 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 private func contentChanged(from base: String, to other: String) -> Bool {
 	let b = TaskDocument(base), o = TaskDocument(other)
 	guard b.taskCount == 1, o.taskCount == 1 else { return !sameBytes(base, other) }
-	return FieldGroup.allCases.contains { $0.isContent && !sameBytes(b.sorted($0), o.sorted($0)) }
+	return FieldGroup.allCases.contains { $0.isContent && !sameBytes(b.compared($0), o.compared($0)) }
 }
 
-private extension TaskDocument {
-	func sorted(_ group: FieldGroup) -> [String] {
-		properties(group.names).sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+extension TaskDocument {
+	/// 採らなかった方として残す形。通知は 1 つを 1 要素にまとめる。
+	fileprivate func values(_ group: FieldGroup) -> [String] {
+		sorted(properties(group.names)) + (group == .schedule ? sorted(alarms.map { $0.map(\.logical).joined(separator: "\n") }) : [])
+	}
+
+	/// 他の端末で通知を確認しただけ(`ACKNOWLEDGED`)では、日時を変えたことにしない。
+	fileprivate func compared(_ group: FieldGroup) -> [String] {
+		guard group == .schedule else { return values(group) }
+		return sorted(properties(group.names)) + sorted(alarms.map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
+	}
+
+	private func sorted(_ values: [String]) -> [String] { values.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
+
+	/// `values` で残した内容に戻す。
+	mutating func restore(_ group: FieldGroup, _ values: [String], zonesFrom other: TaskDocument?) {
+		let lines = values.filter { !$0.contains("\n") }.map { Line($0) }
+		replace(group.names, with: lines)
+		if group == .schedule { setAlarms(values.filter { $0.contains("\n") }.map { $0.components(separatedBy: "\n").map { Line($0) } }) }
+		if let other { addTimeZones(from: other, usedBy: lines) }
+		// 残した後にサーバーの内容が変わり、時間帯の定義がなくなっていることがある。
+		for due in lines.compactMap({ Due($0, device: .gmt) }) where due.hasTime && !due.timeZone.isUTC { addTimeZone(due.timeZone, around: due.date) }
 	}
 }
