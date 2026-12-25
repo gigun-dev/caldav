@@ -79,7 +79,11 @@ struct TasksView: View {
 			// 入力欄の中では、文字の取り消しが先に受け取る。
 			Button("取り消す") { withAnimation { model.performUndo() } }.keyboardShortcut("z").hidden()
 		}
-		.onChange(of: focus) { if focus != model.focused { model.focus(focus) } }
+		.onChange(of: focus) { old, new in
+			// onSubmit では、次の行を開いた後に前の入力欄が外れる。それで次の行を閉じない。
+			if new == nil, old != model.focused { return }
+			if new != model.focused { model.focus(new) }
+		}
 		.onChange(of: model.focused) { if focus != model.focused { focus = model.focused } }
 		.onChange(of: list) { model.update(list) }
 		.onDisappear { model.focus(nil) }
