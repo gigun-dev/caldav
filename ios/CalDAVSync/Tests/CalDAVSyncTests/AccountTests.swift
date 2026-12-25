@@ -42,12 +42,13 @@ private func resource(_ href: String, _ properties: String) -> String {
 @Suite struct AccountDiscoveryTests {
 	private let address = try! ServerAddress(server: "caldav.test", userName: "u")
 
-	@Test func `記録した応答をたどり、タスクのリストだけを見つける`() async throws {
+	@Test func `記録した応答をたどり、タスクのリストとカレンダーを見つける`() async throws {
 		let replay = ReplayTransport(try #require(try Fixtures.exchanges()["アカウントの追加"]))
 		let account = try await AccountDiscovery(address: address, transport: replay).run()
 		#expect(replay.isDone)
 		#expect(account.home == home)
-		#expect(account.lists.map(\.href) == [list])
+		#expect(account.lists.filter(\.holdsTasks).map(\.href) == [list])
+		#expect(account.lists.filter(\.holdsEvents).map(\.href) == [home + "calendar/"])
 		#expect(account.lists.first?.isWritable == true)
 	}
 
@@ -97,7 +98,7 @@ private func resource(_ href: String, _ properties: String) -> String {
 		await #expect(throws: AccountSetupError.notCalDAV) { try await AccountDiscovery(address: address, transport: transport).run() }
 	}
 
-	@Test func `種類の指定がないリストは使え、予定だけのリストは除き、権限がなければ読み取り専用にする`() throws {
+	@Test func `種類の指定がないリストは両方に使え、予定だけのリストは区別し、権限がなければ読み取り専用にする`() throws {
 		let calendar = "<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>"
 		let body = multistatus(
 			resource("/h/", "<D:resourcetype><D:collection/></D:resourcetype>")
@@ -106,9 +107,11 @@ private func resource(_ href: String, _ properties: String) -> String {
 				+ resource("/h/shared/", calendar + "<D:displayname>共有</D:displayname><D:current-user-privilege-set><D:privilege><D:read/></D:privilege></D:current-user-privilege-set>")
 		).body
 		let lists = try Multistatus(body).taskLists
-		#expect(lists.map(\.href) == ["/h/any/", "/h/shared/"])
-		#expect(lists.map(\.name) == ["any", "共有"])
-		#expect(lists.map(\.isWritable) == [true, false])
+		#expect(lists.map(\.href) == ["/h/any/", "/h/events/", "/h/shared/"])
+		#expect(lists.map(\.holdsTasks) == [true, false, true])
+		#expect(lists.map(\.holdsEvents) == [true, true, true])
+		#expect(lists.map(\.name) == ["any", "events", "共有"])
+		#expect(lists.map(\.isWritable) == [true, true, false])
 	}
 }
 

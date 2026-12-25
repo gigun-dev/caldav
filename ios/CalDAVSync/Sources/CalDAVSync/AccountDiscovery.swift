@@ -133,18 +133,20 @@ extension Multistatus.Response {
 }
 
 extension Multistatus {
-	/// タスクを置けるリストだけ。
+	/// タスクか予定を置けるもの。
 	var taskLists: [TaskList] {
 		responses.compactMap { response in
 			let p = response.properties
 			// この項目がなければ、どの種類も置ける(RFC 4791 §5.2.3)。
-			guard !response.isKindUnknown, p.isCalendar, p.components?.contains("VTODO") ?? true else { return nil }
+			guard !response.isKindUnknown, p.isCalendar else { return nil }
+			let tasks = p.components?.contains("VTODO") ?? true, events = p.components?.contains("VEVENT") ?? true
+			guard tasks || events else { return nil }
 			let href = response.collectionHref
 			let fallback = href.split(separator: "/").last.map(String.init) ?? href
 			let name = p.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? fallback.removingPercentEncoding ?? fallback
 			// 権限を返さないサーバーでは、書けるとみなす。書けなければ保存のときに拒否され、内容は端末に残る。
 			let writable = p.privileges.map { !$0.isDisjoint(with: ["D:write", "D:write-content", "D:bind", "D:all"]) } ?? true
-			return TaskList(href: href, name: name, color: p.color, order: p.order, isWritable: writable)
+			return TaskList(href: href, name: name, color: p.color, order: p.order, isWritable: writable, holdsTasks: tasks, holdsEvents: events)
 		}
 	}
 }
