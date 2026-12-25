@@ -96,9 +96,7 @@ extension RepeatRule {
 		let end: Date = if case .on(let end) = end { min(end, last) } else { last }
 		var found: Date?
 		pattern.visit(after: earliest, until: end) { date in
-			// 夏時間が終わる日に 2 度来る時刻の 2 度目は、書くと 1 度目と同じになり、進まない。
-			let isWritable = !start.hasTime || calendar.date(iCalendar: calendar.iCalendarTime(date)) == date
-			if isWritable, !skipped.contains(date) { found = date }
+			if !skipped.contains(date) { found = date }
 			return found == nil
 		}
 		return found
@@ -179,7 +177,9 @@ extension RepeatRule {
 			if frequency == .hourly {
 				var date = start.addingTimeInterval(Double(passed) * 3600)
 				while date <= end {
-					if date > earliest, !body(date) { return }
+					// 夏時間が終わる日に 2 度来る時刻は、どちらも 1 度目を指す(RFC 5545 §3.3.5、§3.3.10)。2 度目を別の回にしない。
+					let isFirst = calendar.date(iCalendar: calendar.iCalendarTime(date)) == date
+					if date > earliest, isFirst, !body(date) { return }
 					date.addTimeInterval(Double(interval) * 3600)
 				}
 				return
