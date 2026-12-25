@@ -51,6 +51,19 @@ private func day(_ day: String, _ lines: String...) -> TaskDocument {
 		#expect(document.properties(["DTSTART", "DUE", "RRULE"]) == original.properties(["DTSTART", "DUE", "RRULE"]))
 	}
 
+	@Test func `次の回が何十年先でも、終わったとはみなさない`() throws {
+		var document = day("20240229", "RRULE:FREQ=DAILY;INTERVAL=100;BYMONTH=2;BYMONTHDAY=29")
+		#expect(try document.complete(now: observed, device: tokyo) != nil)
+		#expect(document.value("DUE") == "21880229")
+	}
+
+	@Test func `夏時間が終わる日に 2 度来る時刻でも、必ず次へ進む`() throws {
+		let time = "TZID=America/New_York:20271107T013000"
+		var document = task(["DTSTART;\(time)", "DUE;\(time)", "RRULE:FREQ=HOURLY"])
+		#expect(try document.complete(now: observed, device: tokyo) != nil)
+		#expect(document.value("DUE") == "20271107T023000")
+	}
+
 	@Test func `終わりの日にも回があれば、そこまでは進む`() throws {
 		var document = day("20261225", "RRULE:FREQ=DAILY;UNTIL=20261226")
 		#expect(try document.complete(now: observed, device: tokyo) != nil)
