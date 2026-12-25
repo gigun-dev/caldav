@@ -23,6 +23,7 @@
 | iOS クライアントの直接同期 | [17-ios-client-sync.md](17-ios-client-sync.md) | 編集を失わずに端末とサーバーを揃えるには、何を保存し、失敗と競合をどう扱うか |
 | iOS クライアントのリマインダーの詳細 | [18-ios-client-reminder-details.md](18-ios-client-reminder-details.md) | 日時・通知・繰り返し・優先順位を、純正と同じ操作と同じ書き方で編集するには何が要るか |
 | iOS クライアントの繰り返しの完了 | [19-ios-client-recurring-completion.md](19-ios-client-recurring-completion.md) | 1 回分を完了したとき、次の回をどう決め、何を残し、どう取り消すか |
+| iOS クライアントのカレンダー | [20-ios-client-calendar.md](20-ios-client-calendar.md) | 予定を月と日でどう並べ、作成・移動・繰り返しの変更で何を送るか |
 
 一次資料の RFC: 5545(iCalendar)/ 7986(拡張プロパティ)/ 4918(WebDAV)/
 4791(CalDAV)/ 6578(sync-collection)/ 6764(探索)/ 5397(current-user-principal)/
