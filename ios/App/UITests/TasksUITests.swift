@@ -10,22 +10,8 @@ final class TasksUITests: XCTestCase {
 		continueAfterFailure = false
 		try await server.removeAll()
 		app.launch()
-		let serverField = app.textFields["サーバー"]
-		if serverField.waitForExistence(timeout: 3) {
-			serverField.tap(); serverField.typeText(server.url)
-			app.textFields["名前"].tap(); app.textFields["名前"].typeText("u")
-			app.secureTextFields["パスワード"].tap(); app.secureTextFields["パスワード"].typeText("p")
-			app.buttons["接続"].tap()
-			let later = app.buttons["今はしない"].firstMatch
-			if later.waitForExistence(timeout: 5) {
-				// iOS のシートは、出てくる途中のタップを捨て、閉じる途中も下の一覧へのタップを奪う。
-				for _ in 0 ..< 3 where later.exists {
-					later.tap()
-					_ = later.waitForNonExistence(timeout: 2)
-				}
-				XCTAssertFalse(later.exists)
-			}
-		}
+		app.signIn(to: server)
+		app.show(.reminders)
 		openList()
 	}
 

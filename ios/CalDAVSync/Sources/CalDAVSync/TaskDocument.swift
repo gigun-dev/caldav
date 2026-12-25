@@ -84,6 +84,21 @@ public struct TaskDocument: Sendable {
 		lines.map { $0.raw + "\r\n" }.joined()
 	}
 
+	/// 種類が `name` の部品ごとの、直下の行。VALARM など入れ子の中は含めない。
+	func components(_ name: String) -> [[Line]] {
+		var found: [[Line]] = [], stack: [String] = [], current: [Line] = []
+		for line in lines {
+			switch line.name {
+			case "BEGIN":
+				stack.append(line.value.uppercased())
+				if stack.last == name { current = [] }
+			case "END": if stack.popLast() == name { found.append(current) }
+			default: if stack.last == name { current.append(line) }
+			}
+		}
+		return found
+	}
+
 	var taskCount: Int { lines.count { $0.logical.uppercased() == "BEGIN:VTODO" } }
 
 	/// 最初の VTODO 直下の行の位置。VALARM など入れ子の中は含めない。

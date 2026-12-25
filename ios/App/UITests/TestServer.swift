@@ -52,6 +52,19 @@ struct TestServer {
 		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
 	}
 
+	/// 今日の予定をすべて入れ替える。時刻は「0900」の形。
+	func setEvents(_ events: [(title: String, start: String, end: String)]) async throws {
+		let calendar = "/dav/calendars/u/calendar/"
+		let (_, body) = try await send("PROPFIND", calendar, headers: ["Depth": "1"])
+		for path in body.matches(of: /<d:href>([^<]+\.ics)<\/d:href>/).map({ String($0.1) }) { _ = try await send("DELETE", path) }
+		let day = Date.now.formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+		for event in events {
+			let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VEVENT", "UID:\(event.title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(event.title)",
+				"DTSTART:\(day)T\(event.start)00", "DTEND:\(day)T\(event.end)00", "RRULE:FREQ=DAILY;COUNT=2", "END:VEVENT", "END:VCALENDAR", ""]
+			_ = try await send("PUT", calendar + event.title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
+		}
+	}
+
 	func rename(_ title: String, to new: String) async throws {
 		for path in try await paths() {
 			let text = try await send("GET", path).1

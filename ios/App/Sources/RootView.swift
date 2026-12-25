@@ -9,7 +9,7 @@ struct RootView: View {
 			switch session.state {
 			case .loading: ProgressView()
 			case .signedOut: AccountSetupView()
-			case .ready(let account): TaskListsView(account: account)
+			case .ready(let account): AccountView(account: account)
 			case .failed: ContentUnavailableView("端末の保存先を開けません", systemImage: "externaldrive.badge.exclamationmark", description: Text("空き容量を確かめて、アプリを開き直してください。"))
 			}
 		}

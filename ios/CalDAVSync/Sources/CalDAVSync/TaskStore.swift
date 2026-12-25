@@ -88,6 +88,9 @@ public struct TaskList: Equatable, Sendable, Identifiable {
 	public var color: String?
 	public var order: Int?
 	public var isWritable = true
+	/// 1 つの置き場所に、タスクと予定の両方を置けるサーバーもある。
+	public var holdsTasks = true
+	public var holdsEvents = false
 	/// サーバーから消えたが、送っていない変更があるので残している。
 	public internal(set) var isMissing = false
 }
@@ -108,9 +111,10 @@ public actor TaskStore {
 
 	private static func migrate(_ db: Database) throws {
 		let version = try db.query("PRAGMA user_version") { $0.int(0) }.first ?? 0
-		switch version {
-		case 0:
-			try db.transaction {
+		// 新しい版のアプリが作った保存先を古い版で開くと、知らない列を壊しかねない。
+		guard version <= 2 else { throw StoreError.unsupportedVersion(version) }
+		try db.transaction {
+			if version < 1 {
 				try db.execute("""
 				CREATE TABLE lists (
 					href TEXT PRIMARY KEY, sync_token TEXT,
@@ -137,12 +141,16 @@ public actor TaskStore {
 					list TEXT PRIMARY KEY REFERENCES lists(href) ON DELETE CASCADE,
 					draft TEXT NOT NULL
 				) STRICT;
-				PRAGMA user_version = 1;
 				""")
 			}
-		case 1: break
-		// 新しい版のアプリが作った保存先を古い版で開くと、知らない列を壊しかねない。
-		default: throw StoreError.unsupportedVersion(version)
+			if version < 2 {
+				// 版 1 はタスクのリストだけを持つ。正しい値は、次の同期で一覧を読んだときに入る。
+				try db.execute("""
+				ALTER TABLE lists ADD COLUMN tasks INTEGER NOT NULL DEFAULT 1;
+				ALTER TABLE lists ADD COLUMN events INTEGER NOT NULL DEFAULT 0;
+				PRAGMA user_version = 2;
+				""")
+			}
 		}
 	}
 
@@ -167,9 +175,9 @@ public actor TaskStore {
 	}
 
 	public func lists() throws -> [TaskList] {
-		try db.query("SELECT href, name, color, position, writable, missing FROM lists ORDER BY position IS NULL, position, name, href") {
+		try db.query("SELECT href, name, color, position, writable, missing, tasks, events FROM lists ORDER BY position IS NULL, position, name, href") {
 			TaskList(href: $0.text(0) ?? "", name: $0.text(1) ?? "", color: $0.text(2), order: $0.text(3).flatMap { Int($0) },
-				isWritable: $0.int(4) != 0, isMissing: $0.int(5) != 0)
+				isWritable: $0.int(4) != 0, holdsTasks: $0.int(6) != 0, holdsEvents: $0.int(7) != 0, isMissing: $0.int(5) != 0)
 		}
 	}
 
@@ -195,8 +203,17 @@ public actor TaskStore {
 	}
 
 	private func sorted(in list: String) throws -> [(item: StoredItem, document: TaskDocument)] {
-		try items(in: list).map { ($0, TaskDocument($0.current ?? "")) }
+		// タスクと予定の両方を置けるリストでは、予定も届く。
+		try items(in: list).map { ($0, TaskDocument($0.current ?? "")) }.filter { $0.1.taskCount > 0 }
 			.map { (pair: $0, key: $0.1.sortKey) }.sorted { $0.key < $1.key }.map(\.pair)
+	}
+
+	/// 予定を置ける場所にある全文。タスクも混ざる。
+	func eventTexts() throws -> [(href: String, list: String, text: String)] {
+		try db.query("""
+		SELECT items.href, items.list, items.current_text FROM items JOIN lists ON lists.href = items.list
+		WHERE lists.events = 1 AND items.current_text IS NOT NULL ORDER BY items.href
+		""") { ($0.text(0) ?? "", $0.text(1) ?? "", $0.text(2) ?? "") }
 	}
 
 	public func draft(in list: String) throws -> Draft? {
@@ -398,10 +415,11 @@ public actor TaskStore {
 		try db.transaction {
 			for list in remote {
 				try db.run("""
-				INSERT INTO lists (href, name, color, position, writable) VALUES (?, ?, ?, ?, ?)
+				INSERT INTO lists (href, name, color, position, writable, tasks, events) VALUES (?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(href) DO UPDATE SET name = excluded.name, color = excluded.color,
-					position = excluded.position, writable = excluded.writable, missing = 0
-				""", [.text(list.href), .text(list.name), .text(list.color), list.order.map { .int($0) } ?? .text(nil), .int(list.isWritable ? 1 : 0)])
+					position = excluded.position, writable = excluded.writable, tasks = excluded.tasks, events = excluded.events, missing = 0
+				""", [.text(list.href), .text(list.name), .text(list.color), list.order.map { .int($0) } ?? .text(nil), .int(list.isWritable ? 1 : 0),
+					.int(list.holdsTasks ? 1 : 0), .int(list.holdsEvents ? 1 : 0)])
 			}
 			let present = Set(remote.map(\.href)).union(unknown)
 			for list in try lists() where !present.contains(list.href) {

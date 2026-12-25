@@ -69,7 +69,7 @@ extension TaskDocument {
 
 extension TaskDocument.Line {
 	fileprivate func due(_ device: TimeZone) -> Due? { Due(self, device: device) }
-	fileprivate func replacingValue(_ new: String) -> Self { Self(String(logical.dropLast(value.count)) + new) }
+	func replacingValue(_ new: String) -> Self { Self(String(logical.dropLast(value.count)) + new) }
 }
 
 extension Due {
@@ -93,7 +93,33 @@ extension RepeatRule {
 		// 2 月 29 日のように間のあく規則でも見つかり、来る日のない規則でも一瞬で終わる長さ。
 		let last = earliest.addingTimeInterval(50 * 366 * 86400 + 8 * pattern.longestStep)
 		let end: Date = if case .on(let end) = end { min(end, last) } else { last }
-		return pattern.first(after: earliest, until: end) { !skipped.contains($0) }
+		var found: Date?
+		pattern.visit(after: earliest, until: end) { date in
+			if !skipped.contains(date) { found = date }
+			return found == nil
+		}
+		return found
+	}
+
+	/// `from` から `until` までに始まる回。最初の回(`start`)は含まない。
+	func dates(after start: Due, from: Date, until: Date) throws -> [Date] {
+		let pattern = try Pattern(self, start: start)
+		var found: [Date] = []
+		switch end {
+		case .count(let count):
+			// 何回目かを知るには、最初の回から数えるしかない。
+			var left = count - 1
+			guard left > 0 else { return [] }
+			pattern.visit(after: start.date, until: until) { date in
+				if date >= from { found.append(date) }
+				left -= 1
+				return left > 0
+			}
+		case .never, .on:
+			let last: Date = if case .on(let end) = end { min(end, until) } else { until }
+			pattern.visit(after: max(start.date, from.addingTimeInterval(-1)), until: last) { found.append($0); return true }
+		}
+		return found
 	}
 
 	private struct Pattern {
@@ -143,26 +169,26 @@ extension RepeatRule {
 			return step * Double(interval)
 		}
 
-		/// `earliest` より後で `end` までの、最初の回。
-		func first(after earliest: Date, until end: Date, where accept: (Date) -> Bool) -> Date? {
+		/// `earliest` より後で `end` までの回を、早い順に渡す。`body` が false を返したらやめる。
+		func visit(after earliest: Date, until end: Date, _ body: (Date) -> Bool) {
 			// 大昔に始まった繰り返しで長く待たせないよう、確実に過ぎた回はまとめて飛ばす。
 			let passed = max(0, Int(earliest.timeIntervalSince(start) / longestStep) - 1) * interval
 			if frequency == .hourly {
 				var date = start.addingTimeInterval(Double(passed) * 3600)
 				while date <= end {
-					if date > earliest, accept(date) { return date }
+					if date > earliest, !body(date) { return }
 					date.addTimeInterval(Double(interval) * 3600)
 				}
-				return nil
+				return
 			}
 			let clock = hasTime ? calendar.dateComponents([.hour, .minute, .second], from: start) : DateComponents(hour: 0, minute: 0, second: 0)
 			let origin = calendar.dateComponents([.year, .month, .day], from: start)
 			guard let first = days.date(from: origin),
-				var period = periodStart(of: first).flatMap({ days.date(byAdding: unit, value: passed, to: $0) }) else { return nil }
+				var period = periodStart(of: first).flatMap({ days.date(byAdding: unit, value: passed, to: $0) }) else { return }
 			while true {
 				// 時間帯のずれは 1 日に満たない。1 日の余裕を見て、終わりを過ぎたら打ち切る。
-				if period.addingTimeInterval(-86400) > end { return nil }
-				guard let nextPeriod = days.date(byAdding: unit, value: 1, to: period) else { return nil }
+				if period.addingTimeInterval(-86400) > end { return }
+				guard let nextPeriod = days.date(byAdding: unit, value: 1, to: period) else { return }
 				if nextPeriod >= first {
 					for day in matches(from: period, to: nextPeriod, origin: origin, first: first) {
 						var parts = days.dateComponents([.year, .month, .day], from: day)
@@ -170,11 +196,11 @@ extension RepeatRule {
 						// 夏時間の始まりで飛ばされる時刻は、存在しないので数えない。0 時が飛ばされる国でも、日付だけの回はある。
 						guard let date = calendar.date(from: parts), !hasTime || (calendar.component(.hour, from: date) == clock.hour
 							&& calendar.component(.minute, from: date) == clock.minute) else { continue }
-						if date > end { return nil }
-						if date > earliest, accept(date) { return date }
+						if date > end { return }
+						if date > earliest, !body(date) { return }
 					}
 				}
-				guard let following = days.date(byAdding: unit, value: interval, to: period), following > period else { return nil }
+				guard let following = days.date(byAdding: unit, value: interval, to: period), following > period else { return }
 				period = following
 			}
 		}

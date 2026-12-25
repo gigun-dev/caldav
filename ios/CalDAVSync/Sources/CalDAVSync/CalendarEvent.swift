@@ -1,0 +1,139 @@
+import Foundation
+
+/// 画面に出す予定の 1 回分。
+public struct EventOccurrence: Equatable, Sendable, Identifiable {
+	/// 同じ予定の別の回とも区別できる。
+	public let id: String
+	public let href: String
+	public let list: String
+	public let title: String
+	public let location: String
+	public let start: Date
+	/// この瞬間は含まない。長さのない予定は `start` と同じ。
+	public let end: Date
+	public let isAllDay: Bool
+	public let isRecurring: Bool
+
+	func overlaps(_ span: DateInterval) -> Bool {
+		start < span.end && (end > span.start || (start == end && start == span.start))
+	}
+}
+
+/// 1 つの資源の予定。繰り返しと、回ごとに変えたものを含む。仕様は docs/modeling/20。
+struct CalendarEvent: Sendable {
+	private struct Version: Sendable {
+		let title: String, location: String, start: Due
+		/// 日の長さは夏時間で変わるので、日数と秒を分けて持つ。
+		let days: Int, seconds: TimeInterval
+		let isCancelled: Bool
+
+		init?(_ lines: [TaskDocument.Line], device: TimeZone) {
+			func line(_ name: String) -> TaskDocument.Line? { lines.first { $0.name == name } }
+			func text(_ name: String) -> String { line(name).map { TaskDocument.unescape($0.value) } ?? "" }
+			guard let start = line("DTSTART").flatMap({ Due($0, device: device) }) else { return nil }
+			(title, location, self.start) = (text("SUMMARY"), text("LOCATION"), start)
+			isCancelled = line("STATUS")?.value.uppercased() == "CANCELLED"
+			// 終わりがなければ、終日は 1 日、時刻のある予定は長さなし(RFC 5545 §3.6.1)。
+			var length = (days: 0, seconds: TimeInterval(0))
+			if let end = line("DTEND").flatMap({ Due($0, device: device) }) {
+				if start.hasTime { length.seconds = end.date.timeIntervalSince(start.date) }
+				else { length.days = Calendar.gregorian(device).dateComponents([.day], from: start.date, to: end.date).day ?? 1 }
+			} else if let duration = line("DURATION") {
+				length = Self.duration(duration.value)
+			}
+			days = max(length.days, start.hasTime ? 0 : 1)
+			seconds = start.hasTime ? max(length.seconds, 0) : 0
+		}
+
+		func end(from start: Date) -> Date {
+			(Calendar.gregorian(self.start.timeZone).date(byAdding: .day, value: days, to: start) ?? start).addingTimeInterval(seconds)
+		}
+
+		/// RFC 5545 §3.3.6。負の長さは予定の長さにはならないので、0 とみなす。
+		private static func duration(_ text: String) -> (days: Int, seconds: TimeInterval) {
+			var days = 0, seconds = 0, number = 0
+			guard !text.hasPrefix("-") else { return (0, 0) }
+			for c in text.uppercased() {
+				if let digit = c.wholeNumberValue { number = min(number * 10 + digit, 1_000_000); continue }
+				switch c {
+				case "W": days += number * 7
+				case "D": days += number
+				case "H": seconds += number * 3600
+				case "M": seconds += number * 60
+				case "S": seconds += number
+				default: break
+				}
+				number = 0
+			}
+			return (days, TimeInterval(seconds))
+		}
+	}
+
+	private let master: Version?
+	/// 回ごとに変えたもの。鍵は、変える前にその回が始まるはずだった日時。
+	private let changed: [Date: Version]
+	private let rule: RepeatRule?
+	private let added: [Date]
+	private let excluded: Set<Date>
+	private let isRecurring: Bool
+	/// 繰り返しを計算できず、最初の回だけを出す。
+	let isIncomplete: Bool
+
+	var title: String { (master ?? changed.values.first)?.title ?? "" }
+
+	/// 予定が 1 つも読めなければ nil。
+	init?(_ text: String, device: TimeZone) {
+		var master: Version?, changed: [Date: Version] = [:], rules: [TaskDocument.Line] = [], added: [Date] = [], excluded: Set<Date> = [], readable = true
+		for lines in TaskDocument(text).components("VEVENT") {
+			guard let version = Version(lines, device: device) else { continue }
+			if let id = lines.first(where: { $0.name == "RECURRENCE-ID" }) {
+				if let date = Due(id, device: device)?.date { changed[date] = version }
+				// 「この回から後ろ」をまとめて変えたもの(RFC 5545 §3.2.13)は、まだ展開できない。
+				if id.parameter("RANGE") != nil { readable = false }
+				continue
+			}
+			master = version
+			rules = lines.filter { $0.name == "RRULE" }
+			func dates(_ name: String) -> [Date] {
+				lines.filter { $0.name == name }.flatMap { line in
+					line.value.split(separator: ",").compactMap { value in
+						// 期間(PERIOD)で足した回は、長さがほかの回と違う。
+						guard !value.contains("/"), let date = Due(line.replacingValue(String(value)), device: device)?.date else { readable = false; return nil }
+						return date
+					}
+				}
+			}
+			(added, excluded) = (dates("RDATE"), Set(dates("EXDATE")))
+		}
+		guard master != nil || !changed.isEmpty else { return nil }
+		var rule = rules.first.map { RepeatRule(value: $0.value, device: device) }
+		if let parsed = rule, let master {
+			do {
+				readable = readable && rules.count == 1
+				// 2 回目が来ない規則(2 月 30 日など)は、ここで捨てる。残すと、期間を並べるたびに最初の回から探し続ける。
+				if try parsed.next(after: master.start, beyond: master.start.date, except: []) == nil { rule = nil }
+			} catch { readable = false }
+		}
+		isRecurring = !rules.isEmpty || !added.isEmpty || !changed.isEmpty
+		if !readable { (rule, added) = (nil, []) }
+		(self.master, self.changed, self.rule, self.added, self.excluded, isIncomplete) = (master, changed, rule, added, excluded, !readable)
+	}
+
+	/// `span` に少しでもかかる回。
+	func occurrences(in span: DateInterval, href: String, list: String) -> [EventOccurrence] {
+		func occurrence(_ version: Version, id: Date, start: Date) -> EventOccurrence? {
+			let found = EventOccurrence(id: "\(href)#\(Int(id.timeIntervalSinceReferenceDate))", href: href, list: list, title: version.title, location: version.location,
+				start: start, end: version.end(from: start), isAllDay: !version.start.hasTime, isRecurring: isRecurring)
+			return !version.isCancelled && found.overlaps(span) ? found : nil
+		}
+		var found = changed.compactMap { occurrence($1, id: $0, start: $1.start.date) }
+		if let master {
+			// 期間より前に始まって、期間にかかる回もある。夏時間のずれの分も見込む。
+			let from = span.start.addingTimeInterval(-Double(master.days + 1) * 86400 - master.seconds)
+			var starts = Set([master.start.date] + added)
+			if let rule { starts.formUnion((try? rule.dates(after: master.start, from: from, until: span.end)) ?? []) }
+			found += starts.subtracting(excluded).subtracting(changed.keys).compactMap { occurrence(master, id: $0, start: $0) }
+		}
+		return found
+	}
+}

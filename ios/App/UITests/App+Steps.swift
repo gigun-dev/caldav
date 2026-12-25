@@ -1,0 +1,33 @@
+import XCTest
+
+@MainActor
+extension XCUIApplication {
+	enum Screen: String { case reminders = "リマインダー", calendar = "カレンダー" }
+
+	/// 登録済みなら何もしない。
+	func signIn(to server: TestServer) {
+		let serverField = textFields["サーバー"]
+		if serverField.waitForExistence(timeout: 3) {
+			serverField.tap(); serverField.typeText(server.url)
+			textFields["名前"].tap(); textFields["名前"].typeText("u")
+			secureTextFields["パスワード"].tap(); secureTextFields["パスワード"].typeText("p")
+			buttons["接続"].tap()
+			let later = buttons["今はしない"].firstMatch
+			if later.waitForExistence(timeout: 5) {
+				// iOS のシートは、出てくる途中のタップを捨て、閉じる途中も下の一覧へのタップを奪う。
+				for _ in 0 ..< 3 where later.exists {
+					later.tap()
+					_ = later.waitForNonExistence(timeout: 2)
+				}
+				XCTAssertFalse(later.exists)
+			}
+		}
+	}
+
+	/// 前に開いていた画面を覚えているので、違えば切り替える。
+	func show(_ screen: Screen) {
+		let isCalendar = buttons["今日"].firstMatch, isReminders = navigationBars["マイリスト"]
+		XCTAssert(isCalendar.waitForExistence(timeout: 3) || isReminders.waitForExistence(timeout: 3))
+		if (screen == .calendar) != isCalendar.exists { buttons[screen.rawValue].firstMatch.tap() }
+	}
+}

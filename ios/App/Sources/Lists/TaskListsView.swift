@@ -3,20 +3,17 @@ import SwiftUI
 
 struct TaskListsView: View {
 	let account: Account
+	let showCalendar: () -> Void
+	let enterPassword: () -> Void
 	@Environment(Session.self) private var session
-	@State private var isEnteringPassword = false
 	@State private var isConfirmingSignOut = false
 
 	var body: some View {
 		NavigationStack {
 			List {
-				if account.needsPassword {
-					Button("パスワードを入れ直す", systemImage: "key") { isEnteringPassword = true }.foregroundStyle(.red)
-				} else if account.isOverdue {
-					Label("1 日以上、サーバーに送れていない変更があります", systemImage: "exclamationmark.icloud").foregroundStyle(.orange)
-				}
+				AccountNotice(account: account, enterPassword: enterPassword)
 				Section {
-					ForEach(account.lists) { list in
+					ForEach(account.lists.filter(\.holdsTasks)) { list in
 						NavigationLink(value: list.href) { TaskListLabel(list: list) }
 					}
 				}
@@ -31,6 +28,8 @@ struct TaskListsView: View {
 			}
 			.refreshable { await account.sync() }
 			.toolbar {
+				ToolbarItem(placement: .bottomBar) { Button("カレンダー", systemImage: "calendar", action: showCalendar) }
+				ToolbarSpacer(.flexible, placement: .bottomBar)
 				ToolbarOverflowMenu {
 					Button("アカウントを削除", systemImage: "trash", role: .destructive) { isConfirmingSignOut = true }
 				}
@@ -40,9 +39,6 @@ struct TaskListsView: View {
 			} message: {
 				Text("サーバーの内容は残ります。まだ送っていない変更は失われます。")
 			}
-			.sheet(isPresented: $isEnteringPassword) { PasswordView(account: account) }
 		}
-		.task { await account.run() }
-		.task { await account.sync() }
 	}
 }
