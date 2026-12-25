@@ -1,0 +1,53 @@
+name: CalDAVClient
+options:
+  bundleIdPrefix: dev.gigun
+  developmentLanguage: ja
+  deploymentTarget:
+    iOS: "27.0"
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+packages:
+  CalDAVSync:
+    path: ../CalDAVSync
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  CalDAVClient:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: CalDAVSync
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: CalDAV タスク
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        # パスワードを暗号化せずに送れる相手は、アプリの側でも自分自身だけに限っている。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.gigun.caldav-client
+    scheme:
+      testTargets: [CalDAVClientUITests]
+  # 本物のサーバーのアプリ(test/support/in-memory-server.ts)につないで、画面を操作する。
+  CalDAVClientUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: CalDAVClient
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        # XCTestCase は、クラス全体を MainActor にする継承を Swift 6 の検査で認めていない。
+        SWIFT_VERSION: "5.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated

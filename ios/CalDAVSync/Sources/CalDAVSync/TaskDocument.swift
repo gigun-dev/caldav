@@ -196,6 +196,12 @@ extension TaskDocument {
 	/// 繰り返しは RRULE だけでなく、日付を並べる RDATE だけでも作れる(RFC 5545 §3.8.5.2)。
 	/// 1 回だけ変えた繰り返しは、同じ資源に複数の VTODO がある。
 	public var isRecurring: Bool { taskCount > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }
+	/// 題名のほかに、消えると困る中身があるか。
+	var hasDetails: Bool {
+		let details = [FieldGroup.notes, .schedule, .url].flatMap(\.names) + ["LOCATION", "ATTACH", "CATEGORIES"]
+		return isRecurring || !properties(Set(details)).isEmpty || (value("PRIORITY").flatMap { Int($0) } ?? 0) > 0
+			|| lines.contains { $0.logical.uppercased() == "BEGIN:VALARM" }
+	}
 	public var sortOrder: Int? { value("X-APPLE-SORT-ORDER").flatMap { Int($0) } }
 
 	public mutating func setTitle(_ title: String, now: Date) {

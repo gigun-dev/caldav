@@ -1,0 +1,168 @@
+import XCTest
+
+/// docs/modeling/16 の画面の動きを、アプリとサーバーを通して確かめる。
+@MainActor
+final class TasksUITests: XCTestCase {
+	private let app = XCUIApplication()
+	private let server = TestServer()
+
+	override func setUp() async throws {
+		continueAfterFailure = false
+		try await server.removeAll()
+		app.launch()
+		let serverField = app.textFields["サーバー"]
+		if serverField.waitForExistence(timeout: 3) {
+			serverField.tap(); serverField.typeText(server.url)
+			app.textFields["名前"].tap(); app.textFields["名前"].typeText("u")
+			app.secureTextFields["パスワード"].tap(); app.secureTextFields["パスワード"].typeText("p")
+			app.buttons["接続"].tap()
+			let later = app.buttons["今はしない"].firstMatch
+			if later.waitForExistence(timeout: 5) {
+				// iOS のシートは、出てくる途中のタップを捨て、閉じる途中も下の一覧へのタップを奪う。
+				for _ in 0 ..< 3 where later.exists {
+					later.tap()
+					_ = later.waitForNonExistence(timeout: 2)
+				}
+				XCTAssertFalse(later.exists)
+			}
+		}
+		openList()
+	}
+
+	private func openList() {
+		let list = app.staticTexts["Tasks"].firstMatch
+		XCTAssert(list.waitForExistence(timeout: 5))
+		XCTAssert(list.wait(for: \.isHittable, toEqual: true, timeout: 5))
+		list.tap()
+		// 「+」では待てない。書きかけがあると、編集中として開くので出てこない。
+		XCTAssert(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
+	}
+
+	private var add: XCUIElement { app.buttons["新規リマインダー"].firstMatch }
+	private var done: XCUIElement { app.buttons["完了"].firstMatch }
+	private func row(_ title: String) -> XCUIElement { app.textFields.matching(NSPredicate(format: "value == %@", title)).firstMatch }
+	private func circle(beside title: String) -> XCUIElement {
+		app.cells.containing(NSPredicate(format: "value == %@", title)).firstMatch.buttons.firstMatch
+	}
+	private func titles() -> [String] { app.textFields.allElementsBoundByIndex.compactMap { $0.value as? String }.filter { !$0.isEmpty && $0 != "メモを追加" } }
+
+	private func write(_ titles: String...) {
+		add.tap()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		for (i, title) in titles.enumerated() { app.typeText(i == 0 ? title : "\n" + title) }
+		done.tap()
+	}
+
+	private func expectServer(_ expected: [String], file: StaticString = #filePath, line: UInt = #line) async throws {
+		var actual: [String] = []
+		for _ in 0 ..< 50 {
+			actual = try await server.items()
+			if actual == expected { return }
+			try await Task.sleep(for: .milliseconds(200))
+		}
+		XCTAssertEqual(actual, expected, file: file, line: line)
+	}
+
+	func test続けて書くとキーボードを閉じずに保存する() async throws {
+		add.tap()
+		let keyboard = app.keyboards.firstMatch
+		XCTAssert(keyboard.waitForExistence(timeout: 5))
+		app.typeText("Alpha")
+		app.typeText("\n")
+		XCTAssert(keyboard.exists)
+		app.typeText("Bravo\n")
+		XCTAssert(keyboard.exists)
+		app.typeText("\n")
+		XCTAssert(keyboard.waitForNonExistence(timeout: 5))
+		XCTAssertEqual(titles(), ["Alpha", "Bravo"])
+		try await expectServer(["Alpha", "Bravo"])
+	}
+
+	func test途中の行で改行するとすぐ下に挟む() async throws {
+		write("Alpha", "Charlie")
+		row("Alpha").tap()
+		app.typeText("\n")
+		app.typeText("Bravo")
+		done.tap()
+		XCTAssertEqual(titles(), ["Alpha", "Bravo", "Charlie"])
+		try await expectServer(["Alpha", "Bravo", "Charlie"])
+	}
+
+	func test空白をタップすると末尾に書ける() async throws {
+		write("Alpha")
+		app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		app.typeText("Bravo")
+		app.navigationBars.buttons.firstMatch.tap()
+		try await expectServer(["Alpha", "Bravo"])
+	}
+
+	func test完了はすぐ送り行は少し残ってから消え取り消せる() async throws {
+		write("Alpha", "Bravo")
+		circle(beside: "Alpha").tap()
+		XCTAssert(row("Alpha").exists)
+		XCTAssert(row("Alpha").waitForNonExistence(timeout: 4))
+		try await expectServer(["✓Alpha", "Bravo"])
+		app.buttons["取り消す"].firstMatch.tap()
+		XCTAssert(row("Alpha").waitForExistence(timeout: 2))
+		try await expectServer(["Alpha", "Bravo"])
+	}
+
+	func test左へ長くスワイプすると消え取り消せる() async throws {
+		write("Alpha", "Bravo")
+		try await expectServer(["Alpha", "Bravo"])
+		let cell = app.cells.containing(NSPredicate(format: "value == %@", "Alpha")).firstMatch
+		cell.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).press(forDuration: 0.05, thenDragTo: cell.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)))
+		XCTAssert(row("Alpha").waitForNonExistence(timeout: 3))
+		try await expectServer(["Bravo"])
+		app.buttons["取り消す"].firstMatch.tap()
+		XCTAssert(row("Alpha").waitForExistence(timeout: 3))
+		try await expectServer(["Alpha", "Bravo"])
+	}
+
+	func test行をつかんで並べ替える() async throws {
+		write("Alpha", "Bravo", "Charlie")
+		try await expectServer(["Alpha", "Bravo", "Charlie"])
+		let from = app.cells.containing(NSPredicate(format: "value == %@", "Charlie")).firstMatch
+		let to = app.cells.containing(NSPredicate(format: "value == %@", "Alpha")).firstMatch
+		from.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+			.press(forDuration: 1, thenDragTo: to.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.1)), withVelocity: .slow, thenHoldForDuration: 0.5)
+		try await expectServer(["Charlie", "Alpha", "Bravo"])
+	}
+
+	func test編集中に届いた題名とぶつかったら選び直せる() async throws {
+		write("Alpha")
+		try await expectServer(["Alpha"])
+		row("Alpha").tap()
+		app.typeText("X")
+		try await server.rename("Alpha", to: "Remote")
+		// 画面に戻ったときの同期で受け取る。
+		XCUIDevice.shared.press(.home)
+		app.activate()
+		try await Task.sleep(for: .seconds(1))
+		done.tap()
+		let warning = app.buttons["他の端末と内容が違います"].firstMatch
+		XCTAssert(warning.waitForExistence(timeout: 5))
+		XCTAssertFalse(row("Remote").exists)
+		warning.tap()
+		app.buttons["この内容に替える"].firstMatch.tap()
+		XCTAssert(row("Remote").waitForExistence(timeout: 5))
+		try await expectServer(["Remote"])
+	}
+
+	func test書きかけで終了しても続きから書ける() async throws {
+		add.tap()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		app.typeText("Draft")
+		try await Task.sleep(for: .seconds(0.5))
+		app.terminate()
+		// パスワードも Keychain から読めるので、入れ直さずに送れる。
+		app.launch()
+		openList()
+		XCTAssert(row("Draft").waitForExistence(timeout: 5))
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		app.typeText("!")
+		done.tap()
+		try await expectServer(["Draft!"])
+	}
+}

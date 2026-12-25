@@ -1,0 +1,47 @@
+/// 画面の 1 行。
+public struct TaskRow: Equatable, Sendable, Identifiable {
+	public var id: String { href }
+	public let href: String
+	public internal(set) var title: String
+	public internal(set) var notes: String
+	public internal(set) var isCompleted: Bool
+	public let isRecurring: Bool
+	/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
+	public let hasConflict: Bool
+	/// サーバーが受け付けなかったときの状態コード。
+	public let rejectedStatus: Int?
+	var text: String
+
+	init(href: String, document: TaskDocument, hasConflict: Bool = false, rejectedStatus: Int? = nil) {
+		self.href = href
+		(title, notes, isCompleted, isRecurring) = (document.title, document.notes, document.isCompleted, document.isRecurring)
+		(self.hasConflict, self.rejectedStatus) = (hasConflict, rejectedStatus)
+		text = document.text
+	}
+}
+
+extension Conflict {
+	public enum Summary: Equatable, Sendable {
+		case title(String), notes(String), url(String), schedule, deletion, wholeItem
+	}
+
+	/// 採らなかった方の内容を、画面で選べる形にしたもの。
+	public var summary: Summary {
+		switch alternative {
+		case .deletion: .deletion
+		case .document: .wholeItem
+		case .field(let name, let lines):
+			switch FieldGroup(rawValue: name) {
+			case .title: .title(Self.text(lines))
+			case .notes: .notes(Self.text(lines))
+			case .url: .url(lines.first.map { TaskDocument.Line($0).value } ?? "")
+			case .schedule: .schedule
+			default: .wholeItem
+			}
+		}
+	}
+
+	private static func text(_ lines: [String]) -> String {
+		lines.first.map { TaskDocument.unescape(TaskDocument.Line($0).value) } ?? ""
+	}
+}

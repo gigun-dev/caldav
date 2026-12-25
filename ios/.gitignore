@@ -2,3 +2,6 @@
 .swiftpm/
 DerivedData/
 xcuserdata/
+*.xcodeproj/
+App/Info.plist
+Local.xcconfig

@@ -1,0 +1,320 @@
+import Foundation
+import Observation
+
+/// 1 つのリストの画面の状態。振る舞いの根拠は docs/modeling/16。
+///
+/// 操作はまず画面の状態を変え、保存は後ろで順に行う。保存を待って画面を変えると、
+/// 改行で次の行を開くときにキーボードが一度閉じる。
+@MainActor @Observable
+public final class ListModel {
+	public enum Field: Hashable, Sendable {
+		case title(String), notes(String)
+		public var href: String {
+			switch self { case .title(let href), .notes(let href): href }
+		}
+	}
+
+	public enum Undo: Equatable, Sendable { case completion(String), deletion(String) }
+
+	public enum Problem: Error, Equatable, Sendable {
+		case recurringCompletionUnsupported
+		/// 端末に保存できなかった(空き容量など)。
+		case notSaved
+	}
+
+	public private(set) var list: TaskList
+	public private(set) var rows: [TaskRow] = []
+	public private(set) var isLoaded = false
+	public private(set) var editing: Draft?
+	/// 入力欄の位置。変えるときは `focus(_:)` を使う。
+	public private(set) var focused: Field?
+	public private(set) var undo: Undo?
+	public var problem: Problem?
+
+	@ObservationIgnored private let store: TaskStore
+	@ObservationIgnored private let now: () -> Date
+	@ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+	@ObservationIgnored private let onEdit: () -> Void
+	@ObservationIgnored private var lastSave: Task<Void, Never>?
+	@ObservationIgnored private var unsaved = 0
+	/// 完了したが、まだ表示している行。
+	@ObservationIgnored private var lingering: Set<String> = []
+	@ObservationIgnored private var lingerTimer: Task<Void, any Error>?
+	@ObservationIgnored private var deletedText: [String: String] = [:]
+	/// 削除の取り消しは保存の後に出すので、その間に始まった新しい操作の取り消しを上書きしないよう数える。
+	@ObservationIgnored private var undoRevision = 0
+
+	/// `onEdit` は、送るべき変更を保存した後に呼ばれる。
+	public init(
+		list: TaskList, store: TaskStore, now: @escaping () -> Date = { Date() },
+		sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }, onEdit: @escaping () -> Void
+	) {
+		(self.list, self.store, self.now, self.sleep, self.onEdit) = (list, store, now, sleep, onEdit)
+	}
+
+	/// 画面が出ている間、動かし続ける。
+	public func run() async {
+		let changes = await store.changes()
+		await load()
+		for await _ in changes { await reload() }
+	}
+
+	func load() async {
+		if editing == nil, list.isWritable, let draft = try? await store.draft(in: list.href) {
+			editing = draft
+			focused = .title(draft.href)
+		}
+		await reload()
+		isLoaded = true
+	}
+
+	/// 開いている間に、リストの権限や名前が変わった。
+	public func update(_ latest: TaskList) {
+		// 書けなくなる前の入力は、確定して端末に残す。
+		if !latest.isWritable { focus(nil) }
+		list = latest
+	}
+
+	// MARK: 編集
+
+	public subscript(title href: String) -> String {
+		get { if let editing, editing.href == href { editing.title } else { rows.first { $0.href == href }?.title ?? "" } }
+		set {
+			guard editing?.href == href, editing?.title != newValue else { return }
+			// 改行は題名に入らない。改行だけが増えたのは、次の行へ進む操作。貼り付けた文字の中の改行は空白にする。
+			if newValue.contains(where: \.isNewline) {
+				if isReturn(newValue, from: editing?.title ?? "") { return submitTitle() }
+				editing?.title = String(newValue.map { $0.isNewline ? " " : $0 })
+			} else {
+				editing?.title = newValue
+			}
+			saveDraft()
+		}
+	}
+
+	/// 改行 1 つが、挿入されたか、選んだ文字と置き換わっただけか。
+	private func isReturn(_ new: String, from old: String) -> Bool {
+		let parts = new.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+		return parts.count == 2 && old.hasPrefix(parts[0]) && old.hasSuffix(parts[1]) && parts[0].count + parts[1].count <= old.count
+	}
+
+	public subscript(notes href: String) -> String {
+		get { if let editing, editing.href == href { editing.notes } else { rows.first { $0.href == href }?.notes ?? "" } }
+		set {
+			guard editing?.href == href, editing?.notes != newValue else { return }
+			editing?.notes = newValue
+			saveDraft()
+		}
+	}
+
+	/// 入力欄を移す。nil は編集を終える。
+	public func focus(_ field: Field?) {
+		guard list.isWritable else { return }
+		if field?.href != editing?.href {
+			commit()
+			if let href = field?.href, let row = rows.first(where: { $0.href == href }) {
+				editing = Draft(href: href, list: list.href, text: row.text)
+			}
+		}
+		focused = editing == nil ? nil : field
+	}
+
+	/// 末尾に新しい行を開く。空の新しい行を開いているときは、それを閉じるだけ。
+	public func addAtEnd() {
+		guard list.isWritable else { return }
+		let wasBlank = editing.map(isBlankNew) ?? false
+		commit()
+		focused = nil
+		if !wasBlank { open(Draft(newIn: list.href, after: nil)) }
+	}
+
+	/// 題名の改行。保存して、すぐ下に次の行を開く。
+	public func submitTitle() {
+		guard let draft = editing else { return }
+		commit()
+		focused = nil
+		if !draft.hasBlankTitle { open(Draft(newIn: list.href, after: draft.href)) }
+	}
+
+	private func isBlankNew(_ draft: Draft) -> Bool { draft.isNew && draft.hasBlankTitle && draft.notes.isEmpty }
+
+	private func open(_ draft: Draft) {
+		editing = draft
+		let index = draft.after.flatMap { after in rows.firstIndex { $0.href == after } }.map { $0 + 1 } ?? rows.count
+		rows.insert(TaskRow(href: draft.href, document: draft.edited(now: now())), at: index)
+		focused = .title(draft.href)
+	}
+
+	private func commit() {
+		guard let draft = editing else { return }
+		editing = nil
+		let (date, revision) = (now(), undoRevision)
+		if let i = rows.firstIndex(where: { $0.href == draft.href }) {
+			if isBlankNew(draft) {
+				rows.remove(at: i)
+			} else {
+				// すぐに同じ行を編集し直しても、これを元の内容にできるよう、全文も進めておく。
+				let edited = draft.edited(now: date)
+				(rows[i].title, rows[i].notes, rows[i].text) = (edited.title, edited.notes, edited.text)
+			}
+		}
+		save { [store] in
+			let result = try await store.commit(draft, now: date)
+			if case .deleted(let text) = result { self.didDelete(draft.href, text, revision) }
+			return result != .nothing
+		}
+	}
+
+	private func saveDraft() {
+		guard let draft = editing else { return }
+		save { [store] in
+			try await store.save(draft)
+			return false
+		}
+	}
+
+	// MARK: 完了、削除、並べ替え、取り消し
+
+	public func toggleCompletion(_ href: String) {
+		guard list.isWritable else { return }
+		if editing?.href == href { focus(nil) }
+		guard let i = rows.firstIndex(where: { $0.href == href }) else { return }
+		let completed = !rows[i].isCompleted
+		if completed, rows[i].isRecurring { return problem = .recurringCompletionUnsupported }
+		setCompleted(href, completed)
+		undoRevision += 1
+		undo = completed ? .completion(href) : nil
+	}
+
+	private func setCompleted(_ href: String, _ completed: Bool) {
+		if let i = rows.firstIndex(where: { $0.href == href }) { rows[i].isCompleted = completed }
+		if completed { lingering.insert(href) } else { lingering.remove(href) }
+		startLingering()
+		let date = now()
+		save { [store] in
+			try await store.edit(href) { try $0.setCompleted(completed, now: date) }
+			return true
+		}
+	}
+
+	/// 遅らせるのは表示だけ。続けて完了したら数え直し、まとめて消す。
+	private func startLingering() {
+		lingerTimer?.cancel()
+		lingerTimer = Task { [sleep] in
+			try await sleep(.seconds(2))
+			try Task.checkCancellation()
+			lingering = []
+			rows.removeAll { $0.isCompleted && $0.href != editing?.href }
+		}
+	}
+
+	public func delete(_ href: String) {
+		guard list.isWritable, rows.contains(where: { $0.href == href }) else { return }
+		if let editing, editing.href == href, isBlankNew(editing) { return focus(nil) }
+		// 確定より先に数える。題名を空にした行は確定だけで消えるので、その取り消しも活かす。
+		undoRevision += 1
+		undo = nil
+		let revision = undoRevision
+		// 書きかけも確定してから消す。取り消したときに、書いたメモも戻る。
+		if editing?.href == href { focus(nil) }
+		rows.removeAll { $0.href == href }
+		save { [store] in
+			self.didDelete(href, try await store.delete(href), revision)
+			return true
+		}
+	}
+
+	private func didDelete(_ href: String, _ text: String, _ revision: Int) {
+		// 題名を空にした行を完了にすると、確定で消える。消えた項目の完了は取り消せないので、削除の取り消しに替える。
+		guard revision == undoRevision || undo == .completion(href) else { return }
+		deletedText = [href: text]
+		undo = .deletion(href)
+	}
+
+	/// `after` の下へ動かす。nil は先頭。
+	public func move(_ href: String, after: String?) {
+		guard list.isWritable, href != after else { return }
+		var after = after
+		// 空の新しい行は、編集を終えると消える。その下へ動かすなら、1 つ上の行を目印にする。
+		if let editing, isBlankNew(editing), after == editing.href {
+			after = rows.prefix { $0.href != editing.href }.last { $0.href != href }?.href
+		}
+		focus(nil)
+		guard let old = rows.firstIndex(where: { $0.href == href }) else { return }
+		let row = rows.remove(at: old)
+		rows.insert(row, at: after.flatMap { after in rows.firstIndex { $0.href == after } }.map { $0 + 1 } ?? 0)
+		let (date, list) = (now(), list.href)
+		save { [store, after] in
+			try await store.move(href, after: after, in: list, now: date)
+			return true
+		}
+	}
+
+	/// 最後の操作 1 件だけを戻す。
+	public func performUndo() {
+		guard let action = undo else { return }
+		undo = nil
+		switch action {
+		case .completion(let href): setCompleted(href, false)
+		case .deletion(let href):
+			guard let text = deletedText.removeValue(forKey: href) else { return }
+			let list = list.href
+			save { [store] in
+				try await store.restore(href, text: text, in: list)
+				return true
+			}
+		}
+	}
+
+	public func dismissUndo() { undo = nil }
+
+	// MARK: 競合
+
+	public func conflicts(for href: String) async -> [Conflict] {
+		await waitUntilSaved()
+		return (try? await store.conflicts(for: href)) ?? []
+	}
+
+	public func resolve(_ conflict: Conflict, useAlternative: Bool) {
+		save { [store] in
+			try await store.resolve(conflict, useAlternative: useAlternative)
+			return useAlternative
+		}
+	}
+
+	// MARK: 保存と読み込み
+
+	/// 保存は呼んだ順に行う。`work` は、サーバーへ送る変更があれば true を返す。
+	private func save(_ work: @escaping () async throws -> Bool) {
+		unsaved += 1
+		let previous = lastSave
+		lastSave = Task {
+			await previous?.value
+			var needsSync = false
+			do { needsSync = try await work() } catch StoreError.itemNotFound {
+				// 操作と同時に、他の端末での削除が届いた。読み直せば画面も合う。
+			} catch { problem = .notSaved }
+			unsaved -= 1
+			await reload()
+			if needsSync { onEdit() }
+		}
+	}
+
+	/// ここまでの操作がすべて保存されるのを待つ。
+	public func waitUntilSaved() async { await lastSave?.value }
+
+	private func reload() async {
+		// 保存待ちがある間に読むと、画面が操作の前に戻って見える。最後の保存が終わったときに読む。
+		guard unsaved == 0, let stored = try? await store.rows(in: list.href), unsaved == 0 else { return }
+		var next = stored.filter { !$0.isCompleted || lingering.contains($0.href) || $0.href == editing?.href }
+		if let editing {
+			// 編集している行は、届いた内容で順番が変わっても、消されていても、その場に残す。
+			let latest = next.firstIndex { $0.href == editing.href }.map { next.remove(at: $0) }
+			let index = rows.firstIndex { $0.href == editing.href }
+				?? editing.after.flatMap { after in next.firstIndex { $0.href == after } }.map { $0 + 1 } ?? next.count
+			let row = latest ?? rows.first { $0.href == editing.href } ?? TaskRow(href: editing.href, document: editing.edited(now: now()))
+			next.insert(row, at: min(index, next.count))
+		}
+		if next != rows { rows = next }
+	}
+}

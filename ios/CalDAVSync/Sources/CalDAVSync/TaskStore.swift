@@ -92,6 +92,7 @@ public struct TaskList: Equatable, Sendable, Identifiable {
 /// メソッドを async にしないのは、途中で中断して別の編集が割り込むのを防ぐため。
 public actor TaskStore {
 	private let db: Database
+	private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
 	public init(path: String) throws {
 		let db = try Database(path: path)
@@ -127,6 +128,10 @@ public actor TaskStore {
 					href TEXT NOT NULL REFERENCES items(href) ON DELETE CASCADE,
 					alternative TEXT NOT NULL
 				) STRICT;
+				CREATE TABLE drafts (
+					list TEXT PRIMARY KEY REFERENCES lists(href) ON DELETE CASCADE,
+					draft TEXT NOT NULL
+				) STRICT;
 				PRAGMA user_version = 1;
 				""")
 			}
@@ -135,6 +140,20 @@ public actor TaskStore {
 		default: throw StoreError.unsupportedVersion(version)
 		}
 	}
+
+	/// 内容が変わるたびに届く。続けて変わった分は 1 回にまとまる。
+	public func changes() -> AsyncStream<Void> {
+		let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+		let id = UUID()
+		observers[id] = continuation
+		continuation.onTermination = { [weak self] _ in Task { await self?.removeObserver(id) } }
+		return stream
+	}
+
+	private func removeObserver(_ id: UUID) { observers[id] = nil }
+
+	/// トランザクションの途中で呼んでもよい。受け取った側が読めるのは、この actor の処理が終わった後になる。
+	private func notify() { for observer in observers.values { observer.yield() } }
 
 	// MARK: 画面から
 
@@ -160,6 +179,85 @@ public actor TaskStore {
 		try allItems(in: list).filter { $0.current != nil }
 	}
 
+	/// 並び順に並べた、画面の行。
+	public func rows(in list: String) throws -> [TaskRow] {
+		let conflicted = Set(try db.query("SELECT DISTINCT href FROM conflicts") { $0.text(0) ?? "" })
+		return try sorted(in: list).map { item, document in
+			// 拒否された後に編集し直していれば、また送るので知らせない。
+			TaskRow(href: item.href, document: document, hasConflict: conflicted.contains(item.href),
+				rejectedStatus: item.needsSending ? nil : item.rejection?.status)
+		}
+	}
+
+	private func sorted(in list: String) throws -> [(item: StoredItem, document: TaskDocument)] {
+		try items(in: list).map { ($0, TaskDocument($0.current ?? "")) }
+			.map { (pair: $0, key: $0.1.sortKey) }.sorted { $0.key < $1.key }.map(\.pair)
+	}
+
+	public func draft(in list: String) throws -> Draft? {
+		try db.query("SELECT draft FROM drafts WHERE list = ?", [.text(list)]) {
+			try JSONDecoder().decode(Draft.self, from: Data(($0.text(0) ?? "").utf8))
+		}.first
+	}
+
+	public func save(_ draft: Draft) throws {
+		let json = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
+		try db.run("INSERT INTO drafts (list, draft) VALUES (?, ?) ON CONFLICT(list) DO UPDATE SET draft = excluded.draft", [.text(draft.list), .text(json)])
+	}
+
+	/// 入力を確定する。編集している間に届いた変更とは、項目ごとに合わせる(docs/modeling/16 の 5 節)。
+	@discardableResult
+	public func commit(_ draft: Draft, now: Date) throws -> CommitResult {
+		try db.transaction {
+			try db.run("DELETE FROM drafts WHERE list = ?", [.text(draft.list)])
+			let edited = draft.edited(now: now)
+			guard let base = draft.base else {
+				if draft.hasBlankTitle, draft.notes.isEmpty { return .nothing }
+				try save(StoredItem(href: draft.href, list: draft.list, current: edited.text))
+				try place(draft.href, in: draft.list, now: now) { others in
+					draft.after.flatMap { after in others.firstIndex { $0.item.href == after } }.map { $0 + 1 } ?? others.count
+				}
+				return .saved
+			}
+			var item = try item(draft.href) ?? StoredItem(href: draft.href, list: draft.list)
+			if draft.hasBlankTitle, !TaskDocument(base).title.isEmpty, let current = item.current,
+				!edited.hasDetails, !TaskDocument(current).hasDetails {
+				item.current = nil
+				try save(item)
+				return .deleted(text: current)
+			}
+			if sameBytes(edited.text, base) { return .nothing }
+			// 編集している間に他の端末が消していた。書いた内容を失わないよう、項目を残す。
+			let merged = item.current == nil ? MergeResult(text: edited.text) : merge(base: base, local: edited.text, remote: item.current)
+			item.current = merged.text
+			try save(item)
+			try record(merged.alternatives, for: item.href)
+			return .saved
+		}
+	}
+
+	/// `after` の下へ動かす。nil は先頭。
+	public func move(_ href: String, after: String?, in list: String, now: Date) throws {
+		try db.transaction {
+			try place(href, in: list, now: now) { others in
+				after.flatMap { after in others.firstIndex { $0.item.href == after } }.map { $0 + 1 } ?? 0
+			}
+		}
+	}
+
+	private func place(_ href: String, in list: String, now: Date, at index: ([(item: StoredItem, document: TaskDocument)]) -> Int) throws {
+		var pairs = try sorted(in: list)
+		guard let old = pairs.firstIndex(where: { $0.item.href == href }) else { return }
+		let moved = pairs.remove(at: old)
+		pairs.insert(moved, at: index(pairs))
+		for (i, order) in ManualOrder.renumber(pairs.map(\.document.sortEntry)) {
+			var (item, document) = pairs[i]
+			document.setSortOrder(order, now: now)
+			item.current = document.text
+			try save(item)
+		}
+	}
+
 	public func item(_ href: String) throws -> StoredItem? {
 		try load("WHERE href = ?", [.text(href)]).first
 	}
@@ -183,11 +281,14 @@ public actor TaskStore {
 		}
 	}
 
-	public func delete(_ href: String) throws {
+	/// 消す前の全文を返す。取り消すときに `restore` へ渡す。
+	@discardableResult
+	public func delete(_ href: String) throws -> String {
 		try db.transaction {
-			guard var item = try item(href) else { throw StoreError.itemNotFound(href) }
+			guard var item = try item(href), let text = item.current else { throw StoreError.itemNotFound(href) }
 			item.current = nil
 			try save(item)
+			return text
 		}
 	}
 
@@ -210,6 +311,7 @@ public actor TaskStore {
 	public func resolve(_ conflict: Conflict, useAlternative: Bool) throws {
 		try db.transaction {
 			try db.run("DELETE FROM conflicts WHERE id = ?", [.int(conflict.id)])
+			notify()
 			guard useAlternative, var item = try item(conflict.href) else { return }
 			switch conflict.alternative {
 			case .deletion: item.current = nil
@@ -229,6 +331,7 @@ public actor TaskStore {
 	// MARK: 同期から
 
 	func recordOutcome(failed: Bool, now: Date) throws {
+		notify()
 		// 続けて失敗している間は、最初の時刻を保つ。
 		try db.run(failed ? "UPDATE account SET failing_since = coalesce(failing_since, ?)" : "UPDATE account SET failing_since = NULL",
 			failed ? [.int(Int(now.timeIntervalSince1970))] : [])
@@ -241,6 +344,7 @@ public actor TaskStore {
 	/// サーバーの一覧に合わせる。消えたリストは端末からも消すが、送っていない変更があれば残す。
 	/// `unknown` は、今回は読めなかったもの。消えたとはみなさず、そのまま残す。
 	func replaceLists(_ remote: [TaskList], unknown: Set<String> = []) throws {
+		notify()
 		try db.transaction {
 			for list in remote {
 				try db.run("""
@@ -251,7 +355,7 @@ public actor TaskStore {
 			}
 			let present = Set(remote.map(\.href)).union(unknown)
 			for list in try lists() where !present.contains(list.href) {
-				let unsent = try allItems(in: list.href).contains { $0.isEdited || $0.outgoing != nil }
+				let unsent = try draft(in: list.href) != nil || allItems(in: list.href).contains { $0.isEdited || $0.outgoing != nil }
 				try db.run(unsent ? "UPDATE lists SET missing = 1 WHERE href = ?" : "DELETE FROM lists WHERE href = ?", [.text(list.href)])
 			}
 		}
@@ -418,6 +522,7 @@ public actor TaskStore {
 	}
 
 	private func save(_ item: StoredItem) throws {
+		notify()
 		// サーバーにも画面にもなく、結果待ちでもないものは残さない。
 		if item.confirmed == nil, item.current == nil, item.outgoing == nil {
 			return try db.run("DELETE FROM items WHERE href = ?", [.text(item.href)])

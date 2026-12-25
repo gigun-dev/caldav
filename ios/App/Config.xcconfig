@@ -1,0 +1,3 @@
+// 実機で動かすときの署名チームは、リポジトリに入れない Local.xcconfig に書く。
+//   DEVELOPMENT_TEAM = XXXXXXXXXX
+#include? "Local.xcconfig"

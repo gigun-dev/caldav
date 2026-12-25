@@ -1,0 +1,57 @@
+import CalDAVSync
+import Foundation
+import Observation
+
+/// 登録済みのアカウントの保存先と同期。
+@Observable
+final class Account {
+	struct Settings: Codable {
+		var address: ServerAddress
+		var home: String
+	}
+
+	let settings: Settings
+	let store: TaskStore
+	private(set) var lists: [TaskList] = []
+	private(set) var needsPassword = false
+	/// 1 日を超えて送れていない。
+	private(set) var isOverdue = false
+
+	private let scheduler: SyncScheduler
+
+	init(settings: Settings, folder: URL) throws {
+		self.settings = settings
+		store = try TaskStore(path: folder.appending(path: "tasks.sqlite").path(percentEncoded: false))
+		let passwords = PasswordStore(address: settings.address)
+		let transport = settings.address.transport {
+			guard let password = try passwords.password() else { throw MissingCredentials() }
+			return password
+		}
+		scheduler = SyncScheduler(account: AccountSync(store: store, transport: transport, home: settings.home), store: store)
+	}
+
+	/// 画面が出ている間、保存先の変化を映し続ける。
+	func run() async {
+		let changes = await store.changes()
+		await reload()
+		for await _ in changes { await reload() }
+	}
+
+	private func reload() async {
+		lists = (try? await store.lists()) ?? lists
+		isOverdue = (try? await store.isOverdue(now: .now)) ?? false
+		needsPassword = await scheduler.status == .needsCredentials
+	}
+
+	func sync() async { try? await scheduler.request() }
+	func syncSoon() { Task { await sync() } }
+	func stop() async { await scheduler.stop() }
+
+	func changePassword(_ password: String) async throws(AccountSetupError) {
+		let address = settings.address
+		_ = try await AccountDiscovery(address: address, transport: address.transport { password }).run()
+		do { try PasswordStore(address: address).save(password) } catch { throw .unavailable }
+		try? await scheduler.credentialsChanged()
+		await reload()
+	}
+}

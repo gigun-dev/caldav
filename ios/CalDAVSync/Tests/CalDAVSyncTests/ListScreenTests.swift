@@ -1,0 +1,399 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import CalDAVSync
+
+@Suite struct SortOrderTests {
+	private func e(_ explicit: Int?, _ implied: Int?) -> ManualOrder.Entry { .init(explicit: explicit, implied: implied) }
+
+	@Test func `実機と同じく、途中に挟んだ行と、ぶつかった次の行だけに値を付ける`() {
+		// 819765685 の下に挟んだ行が 686、次の行が 687 になった(docs/modeling/16 の 4 節)。
+		#expect(ManualOrder.renumber([e(819765685, 819765685), e(nil, 819766000), e(819765686, 819765686)]) == [1: 819765686, 2: 819765687])
+	}
+
+	@Test func `末尾に足しただけなら、何も付け直さない`() {
+		#expect(ManualOrder.renumber([e(nil, 100), e(nil, 200), e(nil, 300)]) == [:])
+		#expect(ManualOrder.renumber([e(5, 100), e(200, 200), e(300, 300)]) == [:])
+	}
+
+	@Test func `触らない末尾に届いてしまうなら、残りを 1 から振り直す`() {
+		#expect(ManualOrder.renumber([e(100, 100), e(nil, 900), e(nil, 101)]) == [0: 1, 1: 2])
+	}
+
+	@Test func `後から値なしで足される項目より下に来る値は使わない`() {
+		#expect(ManualOrder.renumber([e(500, 100), e(nil, 90)]) == [0: 1])
+		#expect(ManualOrder.renumber([e(500, 100), e(400, 90)]) == [0: 1, 1: 2])
+	}
+
+	@Test func `同じ秒に続けて足しても、全体を振り直さない`() {
+		#expect(ManualOrder.renumber([e(10, 10), e(100, 100), e(100, 100)]) == [1: 11])
+	}
+
+	@Test func `どんな並びでも、付け直した後は望んだ順になる`() {
+		var random = SeededRandom(state: 7)
+		for _ in 0 ..< 2000 {
+			let entries = (0 ..< Int.random(in: 0 ... 7, using: &random)).map { _ in
+				e(Bool.random(using: &random) ? Int.random(in: 1 ... 12, using: &random) : nil, Int.random(in: 0 ... 9, using: &random) == 0 ? nil : .random(in: 8 ... 20, using: &random))
+			}
+			let changes = ManualOrder.renumber(entries)
+			let values = entries.indices.map { changes[$0] ?? entries[$0].value ?? .max }
+			#expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 }, "\(entries) → \(values)")
+		}
+	}
+
+	@Test func `作成日時を読む`() {
+		#expect(TaskDocument(ics("a", "CREATED:20010102T000001Z")).sortEntry.implied == 86401)
+		#expect(TaskDocument(ics("a", "CREATED:20010102")).sortEntry.implied == nil)
+		#expect(TaskDocument(ics("a")).sortEntry.value == nil)
+	}
+}
+
+private struct SeededRandom: RandomNumberGenerator {
+	var state: UInt64
+	mutating func next() -> UInt64 {
+		state &+= 0x9E37_79B9_7F4A_7C15
+		var z = state
+		z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+		z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+		return z ^ (z >> 31)
+	}
+}
+
+/// 表示の 2 秒を手で進める。
+private final class Pause: Sendable {
+	private let waiting = Mutex<[CheckedContinuation<Void, Never>]>([])
+	var count: Int { waiting.withLock(\.count) }
+	func sleep() async { await withCheckedContinuation { c in waiting.withLock { $0.append(c) } } }
+	func finish() { for c in waiting.withLock({ let all = $0; $0 = []; return all }) { c.resume() } }
+}
+
+@MainActor @Suite struct ListModelTests {
+	private let store: TaskStore
+	private let model: ListModel
+	private let pause = Pause()
+
+	init() async throws {
+		store = try TaskStore(path: ":memory:")
+		try await store.replaceLists([TaskList(href: list, name: "Tasks")])
+		let clock = Mutex(now), pause = pause
+		model = ListModel(list: TaskList(href: list, name: "Tasks"), store: store, now: {
+			clock.withLock { $0 += 10; return $0 }
+		}, sleep: { _ in await pause.sleep() }, onEdit: {})
+	}
+
+	private func receive(_ name: String, _ lines: String..., etag: String = "1") async throws {
+		try await store.apply([.changed(href: list + name, ServerCopy(text: ics(name, lines), etag: etag))], token: etag, present: nil, to: list)
+	}
+	private func titles() async throws -> [String] { try await store.rows(in: list).map(\.title) }
+	private func href(_ title: String) throws -> String { try #require(model.rows.first { $0.title == title }).href }
+	/// 末尾の改行は、文字とは別に押す。
+	private func type(_ text: String) throws {
+		let href = try #require(model.editing).href
+		if text.hasSuffix("\n"), text.count > 1 { model[title: href] = String(text.dropLast()) }
+		model[title: href] = text
+	}
+	private func settle() async { await model.waitUntilSaved(); await model.load() }
+
+	@Test func `改行で保存して次の行を開き、空の行で改行すると終わる`() async throws {
+		await model.load()
+		model.addAtEnd()
+		try type("A")
+		try type("A\n")
+		#expect(model.rows.map(\.title) == ["A", ""])
+		#expect(model.focused == .title(try #require(model.editing).href))
+		try type("B")
+		model.submitTitle()
+		try type("\n")
+		#expect(model.editing == nil)
+		#expect(model.focused == nil)
+		await settle()
+		#expect(try await titles() == ["A", "B"])
+		#expect(model.rows.map(\.title) == ["A", "B"])
+	}
+
+	@Test func `途中の行で改行すると、題名を分けずにすぐ下へ挟む`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A\n"); try type("C\n"); model.focus(nil)
+		model.focus(.title(try href("A")))
+		let href = try #require(model.editing).href
+		model[title: href] = "\nA"
+		try type("B")
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["A", "B", "C"])
+		#expect(model.rows.map(\.title) == ["A", "B", "C"])
+	}
+
+	@Test func `何も変えずに終えたら、何も保存しない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(try href("A")))
+		model.focus(nil)
+		model.addAtEnd()
+		model.addAtEnd()
+		await settle()
+		#expect(try await store.pendingHrefs(in: list).isEmpty)
+		#expect(try await titles() == ["A"])
+	}
+
+	@Test func `貼り付けた文字の改行は、空白にする`() async throws {
+		await model.load()
+		model.addAtEnd()
+		try type("A\nB")
+		#expect(model.editing?.title == "A B")
+	}
+
+	@Test func `題名を空にすると消し、取り消すと同じ URL に戻す`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		try type("")
+		model.focus(nil)
+		await settle()
+		#expect(model.rows.isEmpty)
+		#expect(model.undo == .deletion(list + "a.ics"))
+		model.performUndo()
+		await settle()
+		#expect(model.rows.map(\.href) == [list + "a.ics"])
+		#expect(try await titles() == ["A"])
+	}
+
+	@Test(arguments: ["DESCRIPTION:メモ", "DUE;VALUE=DATE:20270101", "PRIORITY:1", "RRULE:FREQ=DAILY"])
+	func `中身のある項目は、題名を空にしても消さず、元の題名に戻す`(_ line: String) async throws {
+		try await receive("a.ics", "SUMMARY:A", line)
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		try type(" ")
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["A"])
+		#expect(model.undo == nil)
+	}
+
+	@Test func `完了した行は、最後の完了から時間を置いてまとめて消える`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		try await receive("b.ics", "SUMMARY:B", etag: "2")
+		await model.load()
+		model.toggleCompletion(list + "a.ics")
+		await settle()
+		// 保存は待たない。表示だけが残る。
+		#expect(try await store.pendingHrefs(in: list) == [list + "a.ics"])
+		#expect(model.rows.map(\.isCompleted) == [true, false])
+		while pause.count < 1 { await Task.yield() }
+		model.toggleCompletion(list + "b.ics")
+		await settle()
+		while pause.count < 2 { await Task.yield() }
+		#expect(model.rows.count == 2)
+		pause.finish()
+		while !model.rows.isEmpty { await Task.yield() }
+		model.performUndo()
+		await settle()
+		#expect(model.rows.map(\.title) == ["B"])
+		#expect(try await store.rows(in: list).map(\.isCompleted) == [true, false])
+	}
+
+	@Test func `繰り返しの完了は断り、画面も変えない`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "RRULE:FREQ=DAILY")
+		await model.load()
+		model.toggleCompletion(list + "a.ics")
+		#expect(model.problem == .recurringCompletionUnsupported)
+		#expect(model.rows.map(\.isCompleted) == [false])
+	}
+
+	@Test func `書きかけのまま消して取り消すと、書いたメモも戻る`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model.focus(.notes(list + "a.ics"))
+		model[notes: list + "a.ics"] = "1 行目\n2 行目"
+		model.delete(list + "a.ics")
+		await settle()
+		#expect(model.rows.isEmpty)
+		model.performUndo()
+		await settle()
+		#expect(model.rows.map(\.notes) == ["1 行目\n2 行目"])
+	}
+
+	@Test func `編集中に届いた変更は、入力も行の位置も変えず、確定したら合わせる`() async throws {
+		try await receive("a.ics", "SUMMARY:A", "X-APPLE-SORT-ORDER:1")
+		try await receive("b.ics", "SUMMARY:B", "X-APPLE-SORT-ORDER:2", etag: "2")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		try type("端末")
+		try await receive("a.ics", "SUMMARY:サーバー", "DESCRIPTION:メモ", "X-APPLE-SORT-ORDER:9", etag: "3")
+		await settle()
+		#expect(model.rows.map(\.href) == [list + "a.ics", list + "b.ics"])
+		#expect(model[title: list + "a.ics"] == "端末")
+		model.focus(nil)
+		await settle()
+		#expect(model.rows.map(\.title) == ["B", "端末"])
+		#expect(model.rows[1].notes == "メモ")
+		#expect(model.rows[1].hasConflict)
+		let conflicts = await model.conflicts(for: list + "a.ics")
+		#expect(conflicts.map(\.summary) == [.title("サーバー")])
+		model.resolve(try #require(conflicts.first), useAlternative: true)
+		await settle()
+		#expect(model.rows.map(\.title) == ["B", "サーバー"])
+		#expect(!model.rows[1].hasConflict)
+	}
+
+	@Test func `端末で変えていなければ、確定したときにサーバーの題名を出す`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		try await receive("a.ics", "SUMMARY:サーバー", etag: "2")
+		await settle()
+		model.focus(nil)
+		await settle()
+		#expect(model.rows.map(\.title) == ["サーバー"])
+		#expect(try await store.pendingHrefs(in: list).isEmpty)
+	}
+
+	@Test func `編集中に他の端末で消されても、書いた内容を残す`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		try type("書き直した")
+		try await store.apply([.removed(href: list + "a.ics")], token: "2", present: nil, to: list)
+		await settle()
+		#expect(model.rows.count == 1)
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["書き直した"])
+	}
+
+	@Test func `続けて同じ行を直しても、自分どうしの競合にしない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		for text in ["B", "C", "D"] {
+			model.focus(.title(list + "a.ics"))
+			try type(text)
+			model.focus(nil)
+		}
+		await settle()
+		#expect(try await titles() == ["D"])
+		#expect(model.rows.map(\.hasConflict) == [false])
+	}
+
+	@Test func `入力の途中で終了しても、開き直すと続きから書ける`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A\n"); try type("書きか")
+		await model.waitUntilSaved()
+		let next = ListModel(list: model.list, store: store, onEdit: {})
+		await next.load()
+		#expect(next.rows.map { next[title: $0.href] } == ["A", "書きか"])
+		#expect(next.focused == .title(try #require(next.editing).href))
+		next.focus(nil)
+		await next.waitUntilSaved()
+		#expect(try await titles() == ["A", "書きか"])
+		#expect(try await store.draft(in: list) == nil)
+	}
+
+	@Test func `リストがサーバーから消えても、書きかけを残す`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A")
+		await model.waitUntilSaved()
+		try await store.replaceLists([])
+		#expect(try await store.lists().map(\.isMissing) == [true])
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["A"])
+		#expect(model.problem == nil)
+	}
+
+	@Test func `削除の保存が終わる前に完了したら、取り消せるのは完了`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		try await receive("b.ics", "SUMMARY:B", etag: "2")
+		try await receive("c.ics", "SUMMARY:C", etag: "3")
+		await model.load()
+		model.focus(.title(list + "a.ics")); try type("")
+		model.focus(nil)
+		model.delete(list + "b.ics")
+		model.toggleCompletion(list + "c.ics")
+		await settle()
+		#expect(model.undo == .completion(list + "c.ics"))
+	}
+
+	@Test(arguments: [true, false])
+	func `題名を空にした行をすぐ消しても完了しても、取り消すと元に戻る`(deletes: Bool) async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics")); try type("")
+		if deletes { model.delete(list + "a.ics") } else { model.toggleCompletion(list + "a.ics") }
+		await settle()
+		#expect(model.undo == .deletion(list + "a.ics"))
+		model.performUndo()
+		await settle()
+		#expect(try await store.rows(in: list).map(\.title) == ["A"])
+	}
+
+	@Test func `選んだ文字の上で改行しても、次の行へ進む`() async throws {
+		try await receive("a.ics", "SUMMARY:ABC")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model[title: list + "a.ics"] = "A\nC"
+		#expect(model.rows.map(\.title) == ["ABC", ""])
+	}
+
+	@Test func `1 文字を改行入りの文字に貼り替えても、改行の操作とみなさない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model[title: list + "a.ics"] = "B\n"
+		#expect(model.editing?.title == "B ")
+	}
+
+	@Test func `空の新しい行の下へ動かしても、先頭に飛ばさない`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A\n"); try type("B\n"); try type("C"); model.focus(nil)
+		model.focus(.title(try href("A"))); model.submitTitle()
+		model.move(try href("C"), after: try #require(model.editing).href)
+		await settle()
+		#expect(model.rows.map(\.title) == ["A", "C", "B"])
+		#expect(try await titles() == ["A", "C", "B"])
+	}
+
+	@Test func `編集中に読み取り専用になったら、書いた分を残して編集を終える`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A")
+		model.update(TaskList(href: list, name: "Tasks", isWritable: false))
+		#expect(model.editing == nil)
+		model.addAtEnd()
+		#expect(model.editing == nil)
+		await settle()
+		#expect(try await titles() == ["A"])
+	}
+
+	@Test func `並べ替えると、その順で保存する`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A\n"); try type("B\n"); try type("C"); model.focus(nil)
+		model.move(try href("C"), after: nil)
+		await settle()
+		#expect(try await titles() == ["C", "A", "B"])
+		model.move(try href("C"), after: try href("A"))
+		#expect(model.rows.map(\.title) == ["A", "C", "B"])
+		await settle()
+		#expect(try await titles() == ["A", "C", "B"])
+	}
+
+	@Test func `読み取り専用のリストでは、何も変えられない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		var shared = TaskList(href: list, name: "共有")
+		shared.isWritable = false
+		let model = ListModel(list: shared, store: store, onEdit: {})
+		await model.load()
+		model.focus(.title(list + "a.ics")); model.addAtEnd(); model.toggleCompletion(list + "a.ics"); model.delete(list + "a.ics")
+		await model.waitUntilSaved()
+		#expect(model.editing == nil)
+		#expect(try await store.pendingHrefs(in: list).isEmpty)
+	}
+
+	@Test func `届いた変更を、開いている画面にすぐ出す`() async throws {
+		let running = Task { await model.run() }
+		while !model.isLoaded { await Task.yield() }
+		try await receive("a.ics", "SUMMARY:A")
+		while model.rows.isEmpty { await Task.yield() }
+		#expect(model.rows.map(\.title) == ["A"])
+		running.cancel()
+	}
+}
