@@ -207,7 +207,7 @@ public actor SyncEngine {
 	/// 応答が得られなければこの回をやめる。送信中の記録は残るので、次の回に結果を確かめる。
 	private func exchange(_ body: () async throws -> DAVResponse) async throws -> DAVResponse {
 		let response: DAVResponse
-		do { response = try await body() } catch { throw Stop(outcome: .retry(after: nil)) }
+		do { response = try await body() } catch is MissingCredentials { throw Stop(outcome: .needsCredentials) } catch { throw Stop(outcome: .retry(after: nil)) }
 		if response.status == 401 { throw Stop(outcome: .needsCredentials) }
 		return response
 	}

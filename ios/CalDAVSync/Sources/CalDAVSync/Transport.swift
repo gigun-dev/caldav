@@ -27,6 +27,10 @@ extension DAVResponse {
 	var retryAfter: TimeInterval? { headers["retry-after"].flatMap(TimeInterval.init) }
 }
 
+/// パスワードが端末にない。Keychain はバックアップの復元先へ移らないので、機種変更の後に起こる。
+/// やり直しても直らないので、通信の失敗とは分け、入れ直しを求める。
+public struct MissingCredentials: Error { public init() {} }
+
 /// 通信の差し替え口。応答が得られなかったときだけ throw する(4xx や 5xx は応答として返す)。
 /// 認証はここより外側の都合なので、同期の本体は認証方式を知らない。
 public protocol Transport: Sendable {
