@@ -40,3 +40,6 @@
 (B) 2026-12-24 ios/ だけの変更で本番が再配備されないよう Workers Builds の監視対象を決める +ios-client @user see:docs/modeling/17-ios-client-sync.md by:claude id:0078
 (C) 2026-12-24 クライアントで繰り返しタスクを完了したとき次の回へ進める(今は断る) +ios-client @unattended see:docs/modeling/17-ios-client-sync.md by:claude id:0080
 (D) 2026-12-25 外付けキーボードの Return で、変換中の文字が消え、メモでは改行できないのを直す(入力欄を UITextView に替える案) +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0082
+(B) 2026-12-25 期日の通知を自作アプリでも鳴らす(純正と二重に鳴らさない決め方を含む) +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0084
+(C) 2026-12-25 詳細画面にカスタムの繰り返し・時間帯の選択・リストの移動を足す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0085
+(D) 2026-12-25 詳細画面に場所の通知を足す(位置情報の許可と監視) +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0086

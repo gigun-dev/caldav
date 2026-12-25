@@ -38,3 +38,4 @@ x 2026-12-24 2026-12-24 ios/ に Swift の同期の中核(端末の保存・送�
 x 2026-12-24 2026-12-24 クライアントのアカウント追加(サーバーの探索・リストの一覧・Keychain)と、再送の間隔を作る +ios-client @unattended see:docs/modeling/17-ios-client-sync.md by:claude id:0079
 x 2026-12-25 2026-12-24 リマインダー一覧の画面を作り純正と見比べる(Keychain の読み書きも確かめる) +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude dep:0076,0079 id:0077
 x 2026-12-25 2026-12-25 自作 iOS クライアントを実機に入れ、Keychain の読み書きと一覧の操作を確かめる(Simulator では確認済み) +ios-client @device see:ios/README.md by:claude id:0081
+x 2026-12-25 2026-12-25 リマインダーの詳細画面(日付・時刻・繰り返し・優先順位)を純正に合わせて作る +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0083
