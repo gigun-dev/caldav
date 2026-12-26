@@ -184,7 +184,10 @@ extension TaskDocument {
 		// 終日の終わりは、最後の日の次の日を書く(RFC 5545 §3.6.1)。
 		if !end.hasTime { last.date = Calendar.gregorian(end.timeZone).date(byAdding: .day, value: 1, to: end.date) ?? end.date }
 		replace(["DTSTART"], with: [start.line("DTSTART", like: old.0)])
-		replace(["DTEND", "DURATION"], with: [last.line("DTEND", like: old.1 ?? old.0)])
+		// 日数で書いた長さは、夏時間の切り替わる日には 24 時間にならない(RFC 5545 §3.8.5.3)。長さが同じなら、書き方を残す。
+		let keepsDuration = old.1 == nil && !taskLines(["DURATION"]).isEmpty && before?.hasTime == start.hasTime && end.timeZone == start.timeZone
+			&& components("VEVENT").first.flatMap { CalendarEvent.Version($0, device: start.timeZone) }?.end(from: start.date) == last.date
+		if !keepsDuration { replace(["DTEND", "DURATION"], with: [last.line("DTEND", like: old.1 ?? old.0)]) }
 		if let before, before.date != start.date { shiftAlarms(by: start.date.timeIntervalSince(before.date)) }
 	}
 
