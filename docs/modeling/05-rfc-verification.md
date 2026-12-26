@@ -864,3 +864,19 @@ RFC 6764 §5 の原文は `/.well-known/caldav` を登録し、HTTPリダイレ�
 `c1c83d6e-bdd5-4b69-aa1f-fe398f3d156c`でWorker直通・正式Cloud Runプロキシの
 両URI・2メソッド・3認証条件の24件が301／同一Location／no-cacheを返した。
 証拠: [本番応答](../verification/2026-10-05-well-known-alias.json)。
+
+## RRULE の回の並び(RFC 5545 §3.3.10・§3.8.5.3、2026-12-27、0095・0096)
+
+反復の計算を自前(`rrule-iterator.ts`)へ替えるときに照合した。ical.js を外した理由は 08 §6.1。
+
+| 論点 | 原文 | 実装 |
+|---|---|---|
+| 存在しない日 | §3.3.10「invalid date (e.g., February 30) … MUST be ignored and MUST NOT be counted」 | 出さず、COUNT に数えない |
+| 夏時間で存在しない時刻 | 同じ文が「nonexistent local time」も挙げる。一方、同じ節の末尾は「does not exist … interpreted in the same manner as an explicit DATE-TIME」(§3.3.5)とする | **原文が食い違う**。MUST で書かれた前者を採り、出さない。DTSTART 自身は明示された日時なので後者で読む |
+| 規則に合わない DTSTART | §3.3.10「DTSTART always counts as the first occurrence」、§3.8.5.3「defines the first instance」。ただし「not synchronized … is undefined」 | 最初の回として出し、COUNT に数える |
+| 書かれていない日・時刻 | §3.3.10「derived from DTSTART」 | 毎年は月と日、毎月は日、毎週と BYWEEKNO は曜日を補う |
+| BYSETPOS の範囲 | §3.3.10「one interval of the recurrence rule」「starts at the beginning of the interval」 | 1 周期の全部の回で数える。DTSTART より前の回も番号に含む |
+| 週番号の年 | §3.3.10「first week that contains at least four (4) days in that calendar year」 | 年をまたぐ週は週番号の年に入れる。INTERVAL もその年で数える(原文に明言なし) |
+| 使えない組み合わせ | §3.3.10 の表の N/A | 例外。完了は「対応外」、期間検索は候補に残す |
+
+§3.8.5.3 の例は、期待値を原文から写して `rrule-iterator.test.ts` に入れた。

@@ -6,7 +6,7 @@
 // RRULE(§3.3.10)・RDATE(§3.8.5.2)・EXDATE(§3.8.5.1)・RECURRENCE-ID オーバーライド
 // (§3.8.4.4)を総合し、RFC 4791 §9.9 の実効 [start, end) を各 occurrence に付与して
 // range フィルタ済みの列を返す。RRULE の「反復」だけは port(iterator-port.ts)経由で
-// 注入された RecurrenceIterator(実装は infrastructure/recurrence の ical.js アダプタ)に
+// 注入された RecurrenceIterator(実装は rrule-iterator.ts)に
 // 委譲し、それ以外(UNTIL の epoch 厳密判定・UTC 化順序・EXDATE/RDATE/オーバーライド解決・
 // 実効期間の nominal/exact 使い分け・range フィルタ・上限)はすべてこの純粋関数が担う。
 //
@@ -25,7 +25,7 @@ import { parsePeriodValue } from "../values/period-value";
 import type { Property } from "../structure/types";
 import type { VEvent } from "../semantics/vevent";
 import { isCalDateTime, paramFirst } from "../semantics/helpers";
-import { type EffectivePeriod, effectiveEventPeriod, calDateStartEpochMillis, calDateTimeToEpochMillis } from "../timezone";
+import { type EffectivePeriod, effectiveEventPeriod, calDateStartEpochMillis, calDateTimeToEpochMillis, localTimeExists } from "../timezone";
 import type { RecurrenceIterator, RecurrenceWallClockFields } from "./iterator-port";
 import type { Occurrence } from "./occurrence";
 
@@ -78,7 +78,7 @@ interface RawCandidate {
 /**
  * RRULE / RDATE / EXDATE / RECURRENCE-ID オーバーライドを総合して occurrence 列を作る。
  *
- * @param iterator RRULE 反復の port 実装(DI。infrastructure/recurrence の ical.js アダプタを注入する想定)。
+ * @param iterator RRULE 反復の port 実装(DI。rrule-iterator.ts の RRuleIterator を注入する想定)。
  * @param input    master / overrides / range。
  * @param opts     zoneOf / floatingTimeZone / maxOccurrences。
  */
@@ -140,7 +140,7 @@ export function expandRecurrenceSet(
 
 	// RRULE が無く RDATE だけがある場合、マスター自身の DTSTART は「反復の起点」ではなく
 	// RRULE 反復に含まれないため、ここで明示的に候補へ加える必要がある
-	// (RRULE がある場合は iterator.iterate() が dtstart 自身を先頭に含めて返すので不要)。
+	// (RRULE がある場合は iterator.iterate() が、規則に合わない dtstart も先頭に含めて返すので不要)。
 	if (rrule === undefined) {
 		candidates.push({ localValue: dtstart, startMillis: instantOfDateValue(dtstart, instantOpts) });
 	}
@@ -155,7 +155,7 @@ export function expandRecurrenceSet(
 		const untilEpoch = rrule.until !== undefined ? untilEpochOf(rrule.until, instantOpts) : undefined;
 		const dtstartFields = wallFieldsOf(dtstart);
 
-		for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate)) {
+		for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate, startExistsIn(dtstart, opts.zoneOf))) {
 			const localValue = masterIsDate
 				? { year: wf.year, month: wf.month, day: wf.day }
 				: reconstructCalDateTime(dtstart, wf);
@@ -332,7 +332,7 @@ export function recurrenceIdInstant(
 /**
  * RecurrenceIterator に渡す壁時計フィールドへ変換する。DATE 値は時分秒 0。
  * うるう秒(秒=60)は instant.ts / effective-period.ts と同じ方針で計算時のみ 59 にクランプする
- * (iterator に 60 を渡すと ical.js 側の Date 相当処理で繰り上がる可能性があるための保険)。
+ * (60 のまま秒数にすると次の分の 0 秒になり、別の回になるため)。
  */
 export function wallFieldsOf(v: CalDate | CalDateTime): RecurrenceWallClockFields {
 	if (isCalDateTime(v)) {
@@ -355,6 +355,24 @@ export function reconstructCalDateTime(dtstart: CalDateTime, wf: RecurrenceWallC
 		case "zoned":
 			return { kind: "zoned", tzid: dtstart.tzid, ...base };
 	}
+}
+
+/**
+ * 「その回の開始時刻が実在するか」の判定を、DTSTART の形から作る(iterate の exists に渡す)。
+ * 夏時間の始まりで飛ばされる回は無視し、COUNT にも数えない(§3.3.10)。
+ *
+ * 【原文の食い違い】同じ §3.3.10 の末尾には「存在しない開始時刻は §3.3.5 のとおり読む」ともあり、
+ * そちらだと 2:30 の回が 3:30 に出る。MUST で書かれている「無視し、数えない」を採る。自作
+ * クライアント(Recurrence.swift)も同じ(docs/modeling/05)。
+ * floating は特定のゾーンの時刻ではないので、見る側のゾーンで回数が変わらないよう、除かない。
+ */
+export function startExistsIn(
+	dtstart: CalDate | CalDateTime,
+	zoneOf: (tzid: string) => string,
+): (fields: RecurrenceWallClockFields) => boolean {
+	if (!isCalDateTime(dtstart) || dtstart.kind !== "zoned") return () => true;
+	const zone = zoneOf(dtstart.tzid);
+	return (fields) => localTimeExists(fields, zone);
 }
 
 /**

@@ -108,6 +108,18 @@ export function localFieldsToEpochMillis(fields: LocalFields, ianaId: string): n
 }
 
 /**
+ * その壁時計の時刻がゾーンに実在するか。夏時間の始まりで飛ばされる時刻だけが false になる。
+ * localFieldsToEpochMillis は飛ばされる時刻も §3.3.5 に従って前後の瞬間へ読み替えるので、
+ * 読み替えが起きたことを結果からは区別できない。反復の回は読み替えずに除く(§3.3.10)ため別に要る。
+ */
+export function localTimeExists(fields: LocalFields, ianaId: string): boolean {
+	const instant = localFieldsToEpochMillis(fields, ianaId);
+	const wall = Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour, fields.minute, Math.min(fields.second, 59));
+	// どの瞬間も飛ばされる時刻を指さないので、戻して同じ壁時計にならなければ実在しない。
+	return instant + getZoneOffsetMillis(ianaId, instant) === wall;
+}
+
+/**
  * localFieldsToEpochMillis の逆変換: UTC エポックミリ秒 → 指定ゾーンでの壁時計フィールド。
  *
  * 【2026-07-24 追加理由】create-event の「時刻付きイベントで end 省略時に start+1h を補完する」

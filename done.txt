@@ -52,3 +52,5 @@ x 2026-12-26 2026-12-25 リマインダーと予定の通知を自作アプリ�
 x 2026-12-27 2026-12-26 繰り返しの完了で 2 つ目の保存が失敗しても、やり直せるようにする(今は控えの保存が Resource already exists で断られ、次の回へ進めない) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0094
 x 2026-12-27 2026-12-25 詳細画面にカスタムの繰り返し・時間帯の選択・リストの移動を足す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0085
 x 2026-12-27 2026-12-27 予定の編集画面でカスタムの繰り返しを選べるようにする +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md by:claude id:0097
+x 2026-12-27 2026-12-26 2/29 始まりの毎年と、2 月 30 日を指す毎月の繰り返しを正しく計算する(ical.js は 3/1 にずらす、計算が終わらない) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0095
+x 2026-12-27 2026-12-26 夏時間で存在しない時刻の回を、RFC 5545 §3.3.10 のとおり飛ばす +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0096

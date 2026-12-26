@@ -1,21 +1,18 @@
 // =============================================================================
 // RecurrenceExpansion(G-2)のテスト
 // =============================================================================
-// 実 ICS 断片を parse() で読み込み、infrastructure の ical.js アダプタ
-// (IcaljsRRuleIterator)を注入して検証する。テストは層境界(dependency-cruiser)の
-// 対象外(depcruise src のみを見るので test/ は対象外。Makefile の boundaries スクリプト
-// コメント参照)なので、domain のテストから infrastructure を import してよい。
+// 実 ICS 断片を parse() で読み込み、本物の RRuleIterator を注入して検証する。
+// 回の並びそのものは rrule-iterator.test.ts が見る。
 // =============================================================================
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "../../../../src/domain/ical";
 import { ICalendarObject } from "../../../../src/domain/ical/semantics";
-import { expandRecurrenceSet } from "../../../../src/domain/ical/recurrence";
+import { expandRecurrenceSet, RRuleIterator } from "../../../../src/domain/ical/recurrence";
 import type { VEvent } from "../../../../src/domain/ical/semantics";
-import { IcaljsRRuleIterator } from "../../../../src/infrastructure/recurrence/icaljs-rrule-iterator";
 
-const iterator = new IcaljsRRuleIterator();
+const iterator = new RRuleIterator();
 
 // 恒等 zoneOf(テストでは tzid にそのまま IANA 名を入れるので素通し)。
 // 実運用の resolveTimeZoneId チェーンは timezone/tz-resolution.test.ts で別途検証済み。
@@ -269,6 +266,31 @@ describe("DST 跨ぎ: America/New_York の FREQ=DAILY(TZID 付き)", () => {
 		// 3/7 は EST(UTC-5)= 14:00Z、3/9 は EDT(UTC-4)= 13:00Z(3/8 に切り替わる)。
 		expect(occurrences[0]!.startMillis).toBe(Date.UTC(2026, 2, 7, 14, 0, 0));
 		expect(occurrences[2]!.startMillis).toBe(Date.UTC(2026, 2, 9, 13, 0, 0));
+	});
+});
+
+describe("夏時間の始まりで飛ばされる時刻", () => {
+	const starts = (dtstart: string, rrule: string): string[] => {
+		const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//test//EN", "BEGIN:VEVENT", "UID:gap", "DTSTAMP:20260101T000000Z",
+			dtstart, "DURATION:PT1H", rrule, "END:VEVENT", "END:VCALENDAR"].join("\n");
+		return expandRecurrenceSet(iterator, { master: loadMaster(ics), overrides: [], range: HUGE_RANGE }, { zoneOf: idZone, maxOccurrences: 1000 })
+			.occurrences.map((o) => new Date(o.startMillis).toISOString().slice(0, 16));
+	};
+
+	// ニューヨークは 2026-03-08 の 02:00〜03:00 が無い。
+	test("その回は出さず、COUNT にも数えない", () => {
+		expect(starts("DTSTART;TZID=America/New_York:20260307T023000", "RRULE:FREQ=DAILY;COUNT=3")).toEqual([
+			"2026-03-07T07:30", "2026-03-09T06:30", "2026-03-10T06:30",
+		]);
+	});
+
+	test("DTSTART 自身は明示された日時なので、存在しない時刻でも最初の回として残す", () => {
+		expect(starts("DTSTART;TZID=America/New_York:20260308T023000", "RRULE:FREQ=DAILY;COUNT=2")).toHaveLength(2);
+	});
+
+	test("UTC と floating は除かない", () => {
+		expect(starts("DTSTART:20260307T023000Z", "RRULE:FREQ=DAILY;COUNT=3")).toHaveLength(3);
+		expect(starts("DTSTART:20260307T023000", "RRULE:FREQ=DAILY;COUNT=3")).toHaveLength(3);
 	});
 });
 

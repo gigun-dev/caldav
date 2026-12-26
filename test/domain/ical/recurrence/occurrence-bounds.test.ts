@@ -1,9 +1,8 @@
 // =============================================================================
 // computeOccurrenceBounds(G-3)のテスト
 // =============================================================================
-// expansion.test.ts と同じ流儀: 実 ICS を parse() で読み込み、infrastructure の
-// ical.js アダプタ(IcaljsRRuleIterator)を注入する。test/ は層境界(dependency-cruiser)の
-// 対象外なので infrastructure を import してよい。
+// expansion.test.ts と同じ流儀: 実 ICS を parse() で読み込み、本物の
+// RRuleIterator を注入する。
 // =============================================================================
 
 import { describe, expect, test } from "bun:test";
@@ -11,10 +10,9 @@ import { readFileSync } from "node:fs";
 import { parse } from "../../../../src/domain/ical";
 import { ICalendarObject } from "../../../../src/domain/ical/semantics";
 import type { VEvent, VJournal, VTodo } from "../../../../src/domain/ical/semantics";
-import { computeOccurrenceBounds, OCCURRENCE_INDEX_MAX } from "../../../../src/domain/ical/recurrence";
-import { IcaljsRRuleIterator } from "../../../../src/infrastructure/recurrence/icaljs-rrule-iterator";
+import { computeOccurrenceBounds, OCCURRENCE_INDEX_MAX, RRuleIterator } from "../../../../src/domain/ical/recurrence";
 
-const iterator = new IcaljsRRuleIterator();
+const iterator = new RRuleIterator();
 const idZone = (t: string): string => t;
 const OPTS = { zoneOf: idZone, maxOccurrences: 1000 };
 

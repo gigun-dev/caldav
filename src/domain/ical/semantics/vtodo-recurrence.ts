@@ -24,7 +24,7 @@
 //
 // 【iterator/zoneOf/uid/now をすべて引数注入にする理由】
 // このファイルは domain/ical 層(オニオンの最内層)に置く。RecurrenceIterator は
-// recurrence/iterator-port.ts の port(実装は infrastructure)、zoneOf は VTIMEZONE 解決の
+// recurrence/iterator-port.ts の port(実装は rrule-iterator.ts)、zoneOf は VTIMEZONE 解決の
 // 結果を注入する関数(occurrence-bounds.ts の zoneResolverFor と同じ形)、uid/now は
 // crypto.randomUUID()/Date という副作用のある値。この層は一切の外部技術・非決定性を
 // 直接呼ばない(既存の vtodo-stamp.ts/vtodo-patch.ts と同じ「純関数・DI で受け取る」規律)。
@@ -46,6 +46,7 @@ import {
 	instantOfDateValue,
 	reconstructCalDateTime,
 	ruleWithoutUntilForIterator,
+	startExistsIn,
 	untilEpochOf,
 	wallFieldsOf,
 } from "../recurrence/expansion";
@@ -255,10 +256,15 @@ export function advanceMasterToNextOccurrence(
 
 	let next: { start: CalDate | CalDateTime; due: CalDate | CalDateTime; epoch: number } | undefined;
 	let scanned = 0;
-	const steps = iterator.iterate(ruleForIterator, wallFieldsOf(dtstart), isDate)[Symbol.iterator]();
+	// 確実に過去の回は下で読み飛ばすので、実在するかを調べない(ZONE_MARGIN_MILLIS と同じ理由)。
+	// COUNT を渡していないため、ここで通しても回数は狂わない。
+	const inZone = startExistsIn(dtstart, opts.zoneOf);
+	const exists = (wf: RecurrenceWallClockFields): boolean =>
+		Date.UTC(wf.year, wf.month - 1, wf.day, wf.hour, wf.minute, wf.second) + dueGapMillis < opts.nowMillis - ZONE_MARGIN_MILLIS || inZone(wf);
+	const steps = iterator.iterate(ruleForIterator, wallFieldsOf(dtstart), isDate, exists)[Symbol.iterator]();
 	while (true) {
 		// 展開できない規則(§3.3.10 が禁じる BY 部の組、終日の毎時など)では iterator が例外を投げる。
-		// 投げる組を先に並べて弾かないのは、ライブラリの都合で決まり、数え漏らすため。
+		// 投げる組をここにも並べないのは、rrule-iterator.ts の一覧と食い違うため。
 		// 例外を受けるのは next() だけにして、下の計算の不具合まで「対応外」に見せない。
 		let step: IteratorResult<RecurrenceWallClockFields>;
 		try {

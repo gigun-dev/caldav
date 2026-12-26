@@ -3,7 +3,7 @@
 // =============================================================================
 // buildCompletionSnapshot は実機フィクスチャ2本(vtodo-recurring-master.ics /
 // vtodo-recurring-completed-instance.ics)を突き合わせて検証する。
-// advanceMasterToNextOccurrence は同じマスターに対して IcaljsRRuleIterator を実際に注入し、
+// advanceMasterToNextOccurrence は同じマスターに対して RRuleIterator を実際に注入し、
 // DUE の週次前進(7/12→7/18→7/19→7/25→7/26→次の回なし)を確認する。
 // 次の回の決め方は docs/modeling/19 §1(今の回より後で、期日が今より後の、最初の回)。
 // 19 の表そのものは test/application/recurring-completion-spec.test.ts が2つの入口から確かめる。
@@ -17,7 +17,7 @@ import {
 	type NowStamp,
 } from "../../../../src/domain/ical/semantics";
 import { zoneResolverFor } from "../../../../src/domain/ical/recurrence";
-import { IcaljsRRuleIterator } from "../../../../src/infrastructure/recurrence/icaljs-rrule-iterator";
+import { RRuleIterator } from "../../../../src/domain/ical/recurrence";
 import type { Component } from "../../../../src/domain/ical";
 
 const fixture = (name: string): string =>
@@ -97,7 +97,7 @@ describe("buildCompletionSnapshot", () => {
 });
 
 describe("advanceMasterToNextOccurrence", () => {
-	const iterator = new IcaljsRRuleIterator();
+	const iterator = new RRuleIterator();
 	const zoneOf = (tzid: string): string => {
 		// フィクスチャに VTIMEZONE:Asia/Tokyo があるので実際は zoneResolverFor を使うが、
 		// ここでは単体で呼ぶテストのため素朴に tzid をそのまま IANA 名として渡す
@@ -220,16 +220,26 @@ describe("advanceMasterToNextOccurrence", () => {
 		"FREQ=WEEKLY;BYYEARDAY=194",
 		"FREQ=DAILY;BYYEARDAY=194",
 		"FREQ=MONTHLY;BYYEARDAY=194",
-		"FREQ=HOURLY;BYYEARDAY=194",
 		"FREQ=MONTHLY;BYWEEKNO=1",
-		"FREQ=YEARLY;BYYEARDAY=1;BYMONTH=1",
-		"FREQ=YEARLY;BYWEEKNO=1;BYMONTHDAY=1",
-		"FREQ=MONTHLY;BYDAY=6MO",
-		"FREQ=MONTHLY;BYDAY=5MO;BYMONTHDAY=1",
-		"FREQ=YEARLY;BYDAY=60MO",
-	])("§3.3.10 が MUST NOT とする組(%s)など、展開できない規則は unsupported", (rrule) => {
+	])("§3.3.10 が MUST NOT とする組(%s)は unsupported", (rrule) => {
 		expect(advance(vtodo("DTSTART:20260713T090000Z", "DUE:20260713T090000Z", `RRULE:${rrule}`)).kind).toBe("unsupported");
 	});
+
+	// ical.js は計算できずに例外を投げていたが、§3.3.10 は禁じていない。
+	test.each([
+		["FREQ=HOURLY;BYYEARDAY=194", "20260713T120000Z"],
+		["FREQ=YEARLY;BYYEARDAY=1;BYMONTH=1", "20270101T090000Z"],
+		["FREQ=YEARLY;BYWEEKNO=1;BYMONTHDAY=1", "20290101T090000Z"],
+	])("%s は次の回へ進む", (rrule, expected) => {
+		const next = advanced(vtodo("DTSTART:20260713T090000Z", "DUE:20260713T090000Z", `RRULE:${rrule}`), "2026-07-13T11:00:00Z");
+		expect(due(next)).toBe(expected);
+	});
+
+	test.each(["FREQ=MONTHLY;BYDAY=6MO", "FREQ=MONTHLY;BYDAY=5MO;BYMONTHDAY=1", "FREQ=YEARLY;BYDAY=60MO"])(
+		"次の回が永遠に来ない規則(%s)は、今回が最後の回", (rrule) => {
+			expect(advance(vtodo("DTSTART:20260713T090000Z", "DUE:20260713T090000Z", `RRULE:${rrule}`)).kind).toBe("last");
+		},
+	);
 
 	test("ACTION:NONE の「通知なし」の印は、前進で動かさない", () => {
 		const next = advanced(
@@ -247,6 +257,26 @@ describe("advanceMasterToNextOccurrence", () => {
 	test("長く期限を過ぎた毎日の反復は読み飛ばして次の回を見つける", () => {
 		const next = advanced(vtodo("DTSTART;VALUE=DATE:19000101", "DUE;VALUE=DATE:19000101", "RRULE:FREQ=DAILY"));
 		expect(due(next)).toBe("20260713");
+	});
+
+	// 2026-12-27: ical.js は平年の 3/1 へ進めていた。
+	test("2/29 の毎年は、次のうるう年へ進む", () => {
+		const next = advanced(vtodo("DTSTART;VALUE=DATE:20240229", "DUE;VALUE=DATE:20240229", "RRULE:FREQ=YEARLY;BYMONTH=2"));
+		expect(due(next)).toBe("20280229");
+	});
+
+	test("来る日のない反復は、計算が終わって最後の回になる", () => {
+		const never = vtodo("DTSTART;VALUE=DATE:20260101", "DUE;VALUE=DATE:20260101", "RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30");
+		expect(advance(never).kind).toBe("last");
+	});
+
+	test("夏時間の始まりで飛ばされる時刻の回には進まない", () => {
+		const tz = "TZID=America/New_York";
+		const master = vtodo(`DTSTART;${tz}:20260307T023000`, `DUE;${tz}:20260307T023000`, "RRULE:FREQ=DAILY;COUNT=5");
+		const next = advanced(master, "2026-03-07T12:00:00Z");
+		expect(due(next)).toBe("20260309T023000");
+		// COUNT は完了1回につき1だけ減らす(飛ばした回の分は減らさない)。
+		expect(rruleRaw(next)).toBe("FREQ=DAILY;COUNT=4");
 	});
 
 	test("走査の上限を超える反復は、最後の回とみなさず unsupported", () => {

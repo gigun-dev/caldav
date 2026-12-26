@@ -71,12 +71,12 @@ import {
 	createD1Repositories,
 	D1GeocodingQuotaStore,
 	GooglePlacesGeocodingAdapter,
-	IcaljsRRuleIterator,
 	NoopCardTelemetryAdapter,
 	NoopTelemetryAdapter,
 	OAuthPropsAuth,
 	type OAuthPrincipalProps,
 } from "./infrastructure";
+import { RRuleIterator } from "./domain/ical/recurrence";
 // #45 場所モデル: Google Places アダプタを月次 quota デコレータで包む(application 層の横断的関心事)。
 import { QuotaLimitedGeocoding } from "./application";
 import { authenticateBasic, secureStringEqual, UNAUTHORIZED_HEADERS } from "./presentation/auth/basic-auth";
@@ -109,10 +109,10 @@ import {
 } from "./presentation/dav/xml";
 
 // G-3: RRULE 反復 port の実装。PutCalendarObject(occurrence bounds 計算)と
-// CalendarQuery(REPORT 時の展開)の両方から共有する。ical.js アダプタは内部状態を
-// 持たない(iterate() のたびに新しい ICAL.RecurIterator を作る)ので、Workers の
+// CalendarQuery(REPORT 時の展開)の両方から共有する。RRuleIterator は内部状態を
+// 持たないので、Workers の
 // リクエスト間で使い回しても安全 — DB 接続のようなリクエストスコープの資源ではない。
-const recurrenceIterator = new IcaljsRRuleIterator();
+const recurrenceIterator = new RRuleIterator();
 
 const DAV_HEADERS = {
 	DAV: "1, 3, calendar-access, sync-collection, extended-mkcol",

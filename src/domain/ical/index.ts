@@ -25,9 +25,8 @@
 //     (ロスレス往復を壊さないため。モデル図 §1-1)。application 層(PUT/REPORT ユースケース)は
 //     ここから型付きにカレンダーデータへアクセスし、validate() で precondition 診断を得る。
 //   - recurrence/*: RRULE/RDATE/EXDATE/RECURRENCE-ID オーバーライドの総合展開
-//     (RecurrenceExpansion ドメインサービス。モデル図 §1-4)。RRULE 反復だけは port
-//     (RecurrenceIterator)で外部委譲し、domain 自体は ical.js を import しない
-//     (実装は infrastructure/recurrence の ical.js アダプタ。docs/modeling/08 §5)。
+//     (RecurrenceExpansion ドメインサービス。モデル図 §1-4)。RRULE 反復は port
+//     (RecurrenceIterator)越しに呼び、実装も domain に置く(RRuleIterator。docs/modeling/08 §6)。
 //   - freebusy/*: RFC 4791 §7.10 free-busy-query REPORT のための FBTYPE 導出
 //     (TRANSP/STATUS → BUSY/BUSY-TENTATIVE/FREE)+ 同一 FBTYPE の coalesce(G-4)。
 // =============================================================================

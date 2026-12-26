@@ -7,8 +7,7 @@
 // ユースケース、あるいは ical/index.ts 経由)はここからのみ import する想定。
 //
 // 公開するもの:
-//   - iterator-port: RecurrenceIterator(RRULE 反復だけを domain の外へ委譲する port)。
-//     実装(adapter)は infrastructure/recurrence/icaljs-rrule-iterator.ts。
+//   - iterator-port: RecurrenceIterator(RRULE 反復の port)。実装は rrule-iterator.ts の RRuleIterator。
 //   - occurrence: Occurrence 値オブジェクト(展開結果1件分)。
 //   - expansion: expandRecurrenceSet(展開の本体)+ 入出力型。
 //   - occurrence-bounds: computeOccurrenceBounds(G-3: PUT 時の first/last occurrence 索引計算)+
@@ -16,6 +15,7 @@
 // =============================================================================
 
 export type { RecurrenceIterator, RecurrenceWallClockFields } from "./iterator-port";
+export { RRuleIterator } from "./rrule-iterator";
 export type { Occurrence } from "./occurrence";
 export {
 	expandRecurrenceSet,
