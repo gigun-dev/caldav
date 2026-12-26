@@ -120,9 +120,9 @@ extension TaskDocument {
 	mutating func restore(_ group: FieldGroup, _ values: [String], zonesFrom other: TaskDocument?) {
 		let lines = values.filter { !$0.contains("\n") }.map { Line($0) }
 		replace(group.names, with: lines)
-		// 前の版は、場所の通知も日時の組に残していた。
 		let alarms = values.filter { $0.contains("\n") }.map { $0.components(separatedBy: "\n").map { Line($0) } }
-		setAlarms(alarms.filter { $0.isPlaceAlarm == (group == .place) }, of: group)
+		// 前の版は、場所の通知も日時の組に残していた。あれば、通知をすべて入れ替える。
+		if group == .schedule, alarms.contains(where: \.isPlaceAlarm) { setAlarms(alarms) } else { setAlarms(alarms, of: group) }
 		if let other { addTimeZones(from: other, usedBy: lines) }
 		// 残した後にサーバーの内容が変わり、時間帯の定義がなくなっていることがある。
 		for line in lines {

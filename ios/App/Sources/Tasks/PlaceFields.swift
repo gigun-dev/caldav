@@ -53,7 +53,7 @@ struct PlaceFields: View {
 	private func choice(_ title: LocalizedStringKey, _ image: String, _ kind: Source, action: @escaping () -> Void) -> some View {
 		Button(action: action) {
 			VStack(spacing: 6) {
-				Image(systemName: image).font(.title3).foregroundStyle(.white).frame(width: 48, height: 48).background(.gray, in: .circle)
+				Image(systemName: image).font(.title3).foregroundStyle(.white).frame(width: 48, height: 48).background(.gray, in: .circle).accessibilityHidden(true)
 				Text(title).font(.caption)
 					.padding(.horizontal, 8).padding(.vertical, 2)
 					.foregroundStyle(source == kind ? .white : .primary)

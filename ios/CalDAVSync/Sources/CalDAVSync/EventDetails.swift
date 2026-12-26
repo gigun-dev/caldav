@@ -15,7 +15,7 @@ public struct EventAlert: Hashable, Sendable {
 
 	init?(_ alarm: [TaskDocument.Line]) {
 		guard let trigger = alarm.first(where: { $0.name == "TRIGGER" }), trigger.value.uppercased().contains("P"), trigger.parameter("RELATED")?.uppercased() != "END",
-			alarm.contains(where: { ["ACTION:DISPLAY", "ACTION:AUDIO"].contains($0.logical.uppercased()) }), !alarm.contains(where: { $0.name == "X-APPLE-PROXIMITY" }) else { return nil }
+			alarm.contains(where: { ["ACTION:DISPLAY", "ACTION:AUDIO"].contains($0.logical.uppercased()) }), !alarm.isPlaceAlarm else { return nil }
 		let length = iCalendarDuration(trigger.value)
 		seconds = length.days * Self.day + length.seconds
 	}

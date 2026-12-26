@@ -67,8 +67,9 @@ extension Place {
 				do {
 					for try await update in CLLocationUpdate.liveUpdates() {
 						if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted || update.accuracyLimited { return nil }
-						guard let location = update.location else { continue }
-						best = location
+						// 精度が負の位置は、無効な値。
+						guard let location = update.location, location.horizontalAccuracy >= 0 else { continue }
+						if location.horizontalAccuracy <= best?.horizontalAccuracy ?? .infinity { best = location }
 						if location.horizontalAccuracy <= smallestRadius { break }
 					}
 				} catch {}

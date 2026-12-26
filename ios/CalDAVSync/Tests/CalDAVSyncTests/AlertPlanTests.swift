@@ -9,13 +9,13 @@ private func alarm(_ trigger: String, _ more: String...) -> [String] { ["BEGIN:V
 private func event(_ uid: String, _ lines: [String]...) -> String { ics(uid, ["SUMMARY:\(uid)"] + lines.joined()).replacing("VTODO", with: "VEVENT") }
 
 /// 2026-12-28 8:00(日本時間)に決めた通知。
-private func plan(tasks: [String] = [], events: [String] = [], options: AlertOptions = .init(), limit: Int = 64, now: Date = at("20261228T080000")) async throws -> AlertPlan {
+private func plan(tasks: [String] = [], events: [String] = [], options: AlertOptions = .init(), limit: Int = 64, placeLimit: Int = 20, now: Date = at("20261228T080000")) async throws -> AlertPlan {
 	let store = try TaskStore(path: ":memory:")
 	try await store.replaceLists([TaskList(href: list, name: "T"), TaskList(href: calendar, name: "C", holdsTasks: false, holdsEvents: true)])
 	for (home, texts) in [(list, tasks), (calendar, events)] {
 		try await store.apply(texts.map { .changed(href: home + TaskDocument($0).uid + ".ics", ServerCopy(text: $0, etag: "1")) }, token: "1", present: nil, to: home)
 	}
-	return try await AlertPlanner(store: store).plan(now: now, options: options, device: tokyo, limit: limit)
+	return try await AlertPlanner(store: store).plan(now: now, options: options, device: tokyo, limit: limit, placeLimit: placeLimit)
 }
 private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date) }
 
@@ -68,7 +68,8 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 		#expect(Set(found.alerts.map(\.trigger)) == [.arrive(station), .leave(station), .time(at("20261228T170000"))])
 		#expect(Set(found.alerts.map(\.body)) == ["到着時: 駅\nmemo", "出発時: 駅", "memo"])
 		#expect(try await plan(tasks: [ics("a", place("ARRIVE"))], options: .init(tasks: false)).alerts.isEmpty)
-		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("b", place("CONNECT"))]).alerts.isEmpty)
+		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("b", place("CONNECT")), ics("c", place("ARRIVE").map { $0.replacing("DISPLAY", with: "NONE") })]).alerts.isEmpty)
+		#expect(try await plan(tasks: [ics("a", place("ARRIVE") + place("ARRIVE") + place("DEPART"))]).alerts.count == 2)
 	}
 
 	@Test func `見張れる場所の数を超えたら期日の近いものを選び、時刻の通知の数を減らす`() async throws {
@@ -77,6 +78,9 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 		let found = try await plan(tasks: undated + [ics("soon", timed + place("ARRIVE"))], events: [daily])
 		#expect(found.alerts.count == 64 && dates(found).count == 44)
 		#expect(found.alerts.contains { $0.href == list + "soon.ics" })
+		// 許可がないときは、鳴らない場所に枠を使わない。
+		let denied = try await plan(tasks: undated, events: [daily], placeLimit: 0)
+		#expect(dates(denied).count == 64 && denied.hasPlaces)
 	}
 
 	@Test func `場所や範囲を変えると、予約を入れ替える`() async throws {

@@ -55,7 +55,7 @@ public struct Place: Hashable, Sendable {
 		let value = line.value.lowercased()
 		guard value.hasPrefix("geo:") else { return nil }
 		// 高さ(3 つ目)や、「;」の後の付け足しがあってもよい(RFC 5870)。
-		let numbers = value.dropFirst(4).prefix { $0 != ";" }.split(separator: ",").map { Double($0) }
+		let numbers = value.dropFirst(4).prefix { $0 != ";" }.split(separator: ",", omittingEmptySubsequences: false).map { Double($0) }
 		guard numbers.count >= 2, let latitude = numbers[0], let longitude = numbers[1], abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
 		let radius = line.parameter("X-APPLE-RADIUS").flatMap { Double($0.trimmingCharacters(in: ["\""])) } ?? 0
 		self.init(title: text("X-TITLE"), address: text("X-ADDRESS"), latitude: latitude, longitude: longitude, radius: radius > 0 && radius.isFinite ? radius : Self.smallestRadius)
@@ -64,6 +64,7 @@ public struct Place: Hashable, Sendable {
 	fileprivate var line: TaskDocument.Line {
 		func parameter(_ name: String, _ text: String) -> String {
 			// 引用符は値に書けない。末尾の「\」は、閉じる引用符と合わさって行を壊す。
+			let text = String(text.unicodeScalars.filter { $0.properties.generalCategory != .control || $0 == "\n" || $0 == "\r" })
 			let safe = text.replacing("\"", with: "").replacing("\\", with: "＼").replacing(#/\r\n|\r|\n/#, with: "\\\\n")
 			return ";\(name)=" + (safe.contains { ":;,".contains($0) } ? "\"\(safe)\"" : safe)
 		}
@@ -78,6 +79,7 @@ extension [TaskDocument.Line] {
 	var isPlaceAlarm: Bool { contains { $0.name == "X-APPLE-PROXIMITY" || $0.name == "PROXIMITY" } }
 
 	fileprivate var placeAlert: PlaceAlert? {
+		guard ["DISPLAY", "AUDIO"].contains(first(where: { $0.name == "ACTION" })?.value.uppercased()) else { return nil }
 		let place = first { $0.name == "X-APPLE-STRUCTURED-LOCATION" }.flatMap(Place.init)
 		return switch first(where: { $0.name == "X-APPLE-PROXIMITY" })?.value.uppercased() {
 		case "ARRIVE": place.map(PlaceAlert.arrive)
@@ -93,11 +95,15 @@ extension [TaskDocument.Line] {
 }
 
 extension TaskDocument {
-	var placeAlert: PlaceAlert? { alarms.lazy.compactMap(\.placeAlert).first }
+	var placeAlerts: [PlaceAlert] { alarms.compactMap(\.placeAlert) }
+	/// 画面で変えられるのは 1 つだけ。
+	var placeAlert: PlaceAlert? { placeAlerts.first }
 
 	/// 純正と同じく、変えたら新しい通知にする。同じ番号のままだと、他の端末が変更に気づかないことがある。
 	mutating func setPlaceAlert(_ alert: PlaceAlert?) {
-		var new = alarms.filter { $0.placeAlert == nil }
+		// 同じ通知は重なっていることがあるので、まとめて替える。別の場所のものは残す。
+		let old = placeAlert
+		var new = alarms.filter { $0.placeAlert == nil || $0.placeAlert != old }
 		if let alert {
 			let id = UUID().uuidString
 			let event = switch alert {
@@ -108,7 +114,8 @@ extension TaskDocument {
 			}
 			// TRIGGER は必ず要る(RFC 5545 §3.6.6)。純正が書く、過ぎた日時を入れる。
 			let head = ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:19760401T005545Z", "UID:\(id)", "X-APPLE-PROXIMITY:\(event)"]
-			new.append(head.map { Line($0) } + (alert.place.map { [$0.line] } ?? []) + ["X-WR-ALARMUID:\(id)", "END:VALARM"].map { Line($0) })
+			// 先頭に置く。後ろに足すと、残した別の場所のほうが画面に出る。
+			new.insert(head.map { Line($0) } + (alert.place.map { [$0.line] } ?? []) + ["X-WR-ALARMUID:\(id)", "END:VALARM"].map { Line($0) }, at: 0)
 		}
 		setAlarms(new)
 	}
