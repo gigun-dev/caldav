@@ -27,13 +27,14 @@ struct CalendarEvent: Sendable {
 		let title: String, location: String, start: Due
 		/// 日の長さは夏時間で変わるので、日数と秒を分けて持つ。
 		let days: Int, seconds: TimeInterval
-		let isCancelled: Bool
+		let isCancelled: Bool, alarms: [Alarm]
 
-		init?(_ lines: [TaskDocument.Line], device: TimeZone) {
+		init?(_ lines: [TaskDocument.Line], alarms: [[TaskDocument.Line]] = [], device: TimeZone) {
 			func line(_ name: String) -> TaskDocument.Line? { lines.first { $0.name == name } }
 			func text(_ name: String) -> String { line(name).map { TaskDocument.unescape($0.value) } ?? "" }
 			guard let start = line("DTSTART").flatMap({ Due($0, device: device) }) else { return nil }
 			(title, location, self.start) = (text("SUMMARY"), text("LOCATION"), start)
+			self.alarms = alarms.compactMap { Alarm($0, device: device) }
 			isCancelled = line("STATUS")?.value.uppercased() == "CANCELLED"
 			// 終わりがなければ、終日は 1 日、時刻のある予定は長さなし(RFC 5545 §3.6.1)。
 			var length = (days: 0, seconds: TimeInterval(0))
@@ -69,8 +70,9 @@ struct CalendarEvent: Sendable {
 	/// 予定が 1 つも読めなければ nil。
 	init?(_ text: String, device: TimeZone) {
 		var master: Version?, changed: [Date: Version] = [:], rules: [TaskDocument.Line] = [], added: [Date] = [], excluded: Set<Date> = [], readable = true
-		for lines in TaskDocument(text).components("VEVENT") {
-			guard let version = Version(lines, device: device) else { continue }
+		let document = TaskDocument(text)
+		for (lines, alarms) in zip(document.components("VEVENT"), document.alarms(in: "VEVENT")) {
+			guard let version = Version(lines, alarms: alarms, device: device) else { continue }
 			if let id = lines.first(where: { $0.name == "RECURRENCE-ID" }) {
 				if let date = Due(id, device: device)?.date { changed[date] = version }
 				// 「この回から後ろ」をまとめて変えたもの(RFC 5545 §3.2.13)は、まだ展開できない。
@@ -124,15 +126,42 @@ struct CalendarEvent: Sendable {
 				start: start, end: version.end(from: start), isAllDay: !version.start.hasTime, isRecurring: isRecurring)
 			return !version.isCancelled && found.overlaps(span) ? found : nil
 		}
-		var found = changed.compactMap { occurrence($1, id: $0, start: $1.start.date) }
-		if let master {
-			// 期間より前に始まって、期間にかかる回もある。夏時間のずれの分も見込む。
-			let from = span.start.addingTimeInterval(-Double(master.days + 1) * 86400 - master.seconds)
-			var starts = Set([master.start.date] + added)
-			if let rule { starts.formUnion((try? rule.dates(after: master.start, from: from, until: span.end)) ?? []) }
-			found += starts.subtracting(excluded).subtracting(changed.keys).compactMap { occurrence(master, id: $0, start: $0) }
+		// 期間より前に始まって、期間にかかる回もある。夏時間のずれの分も見込む。
+		let length = master.map { Double($0.days + 1) * 86400 + $0.seconds } ?? 0
+		return changed.compactMap { occurrence($1, id: $0, start: $1.start.date) } + starts(from: span.start.addingTimeInterval(-length), until: span.end).compactMap { date in
+			master.flatMap { occurrence($0, id: date, start: date) }
 		}
-		return found
+	}
+
+	/// 回ごとに変えていない回の始まり。最初の回と足した回は、期間の外でも含む。
+	private func starts(from: Date, until: Date) -> Set<Date> {
+		guard let master else { return [] }
+		var starts = Set([master.start.date] + added)
+		if let rule { starts.formUnion((try? rule.dates(after: master.start, from: from, until: until)) ?? []) }
+		return starts.subtracting(excluded).subtracting(changed.keys)
+	}
+
+	/// `span` の間に鳴らす通知。始まった瞬間は含まない。
+	func alerts(in span: DateInterval, href: String, list: String, device: TimeZone) -> [PlannedAlert] {
+		func alerts(_ version: Version, _ alarms: [Alarm], start: Date) -> [PlannedAlert] {
+			guard !version.isCancelled else { return [] }
+			return alarms.compactMap { $0.date(start: start, end: version.end(from: start), calendar: .gregorian(version.start.timeZone)) }.filter { $0 > span.start && $0 <= span.end }.map { date in
+				let when = Due(date: start, hasTime: version.start.hasTime, timeZone: device).text(now: date, device: device)
+				return PlannedAlert(kind: .event, href: href, list: list, title: version.title.isEmpty ? "予定" : version.title, body: [when, version.location].filter { !$0.isEmpty }.joined(separator: "\n"), date: date, start: start)
+			}
+		}
+		var found = changed.values.flatMap { alerts($0, $0.alarms, start: $0.start.date) }
+		guard let master, !master.alarms.isEmpty else { return found }
+		for alarm in master.alarms where alarm.isAbsolute {
+			guard let date = alarm.date(start: nil, end: nil, calendar: .gregorian(device)), date > span.start, date <= span.end else { continue }
+			// 知らせた後で最初に始まる回を指す。除いた回を指すと、押しても開けない。繰り返しで残りの回がなければ鳴らさない。
+			let starts = starts(from: date, until: date.addingTimeInterval(400 * 86400))
+			if let start = starts.filter({ $0 >= date }).min() ?? (isRecurring ? nil : starts.max()) { found += alerts(master, [alarm], start: start) }
+		}
+		let relative = master.alarms.filter { !$0.isAbsolute }, length = Double(master.days) * 86400 + master.seconds
+		let reach = relative.map { $0.reach(length: length) }
+		guard let before = reach.map(\.before).max(), let after = reach.map(\.after).max() else { return found }
+		return found + starts(from: span.start.addingTimeInterval(-after), until: span.end.addingTimeInterval(before)).flatMap { alerts(master, relative, start: $0) }
 	}
 }
 

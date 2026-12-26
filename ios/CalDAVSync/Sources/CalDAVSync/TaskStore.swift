@@ -219,10 +219,14 @@ public actor TaskStore {
 	}
 
 	/// 予定を置ける場所にある全文。タスクも混ざる。
-	func eventTexts() throws -> [(href: String, list: String, text: String)] {
+	func eventTexts() throws -> [(href: String, list: String, text: String)] { try texts(in: "events") }
+	/// タスクを置ける場所にある全文。予定も混ざる。
+	func taskTexts() throws -> [(href: String, list: String, text: String)] { try texts(in: "tasks") }
+
+	private func texts(in kind: String) throws -> [(href: String, list: String, text: String)] {
 		try db.query("""
 		SELECT items.href, items.list, items.current_text FROM items JOIN lists ON lists.href = items.list
-		WHERE lists.events = 1 AND items.current_text IS NOT NULL ORDER BY items.href
+		WHERE lists.\(kind) = 1 AND items.current_text IS NOT NULL ORDER BY items.href
 		""") { ($0.text(0) ?? "", $0.text(1) ?? "", $0.text(2) ?? "") }
 	}
 
@@ -346,6 +350,14 @@ public actor TaskStore {
 			try save(StoredItem(href: recordHref, list: item.list, current: record.text))
 			return Advance(href: href, list: item.list, record: recordHref, before: current, after: document.text)
 		}
+	}
+
+	/// 通知から完了にする。`due` は、知らせた回の期日。その間に終わったか次の回へ進んでいたら、何もしない。
+	public func complete(_ href: String, due: Date?, now: Date, device: TimeZone = .current) throws {
+		guard let text = try item(href)?.current else { return }
+		let document = TaskDocument(text)
+		guard !document.isClosed, (document.taskLines(["DUE"]).first ?? document.taskLines(["DTSTART"]).first).flatMap({ Due($0, device: device) })?.date == due else { return }
+		try complete(href, now: now)
 	}
 
 	/// 控えを消し、元の項目を前の回へ戻す。その間に他の端末が変えた所は残す。

@@ -9,7 +9,7 @@ final class TimelineUITests: XCTestCase {
 	private func start(repeating rule: String) async throws {
 		continueAfterFailure = false
 		try await server.setEvents([("Early", "0900", "1000")], repeating: rule)
-		app.launch()
+		app.launchQuietly()
 		app.signIn(to: server)
 		app.show(.calendar)
 		XCTAssert(early.waitForExistence(timeout: 10))

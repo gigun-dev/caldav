@@ -9,7 +9,7 @@ final class TasksUITests: XCTestCase {
 	override func setUp() async throws {
 		continueAfterFailure = false
 		try await server.removeAll()
-		app.launch()
+		app.launchQuietly()
 		app.signIn(to: server)
 		app.show(.reminders)
 		openList()
@@ -180,7 +180,7 @@ final class TasksUITests: XCTestCase {
 		try await Task.sleep(for: .seconds(0.5))
 		app.terminate()
 		// パスワードも Keychain から読めるので、入れ直さずに送れる。
-		app.launch()
+		app.launchQuietly()
 		openList()
 		XCTAssert(row("Draft").waitForExistence(timeout: 5))
 		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))

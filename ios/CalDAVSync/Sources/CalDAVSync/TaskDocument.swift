@@ -114,6 +114,25 @@ public struct TaskDocument: Sendable {
 		return found
 	}
 
+	/// `components(name)` と同じ並びの、それぞれの部品の VALARM。
+	func alarms(in name: String) -> [[[Line]]] {
+		var found: [[[Line]]] = [], stack: [String] = [], current: [[Line]] = [], alarm: [Line] = []
+		for line in lines {
+			switch line.name {
+			case "BEGIN":
+				stack.append(line.value.uppercased())
+				if stack.last == name { current = [] }
+				if stack.last == "VALARM" { alarm = [] }
+			case "END":
+				let closed = stack.popLast()
+				if closed == "VALARM", stack.last == name { current.append(alarm) }
+				if closed == name { found.append(current) }
+			default: if stack.last == "VALARM" { alarm.append(line) }
+			}
+		}
+		return found
+	}
+
 	/// 部品の数。1 回だけ変えた繰り返しは、同じ資源に複数の部品がある。
 	var count: Int { lines.count { $0.logical.uppercased() == "BEGIN:\(kind)" } }
 	var isTask: Bool { kind == "VTODO" && count > 0 }
@@ -266,6 +285,8 @@ extension TaskDocument {
 	public var title: String { value("SUMMARY").map(Self.unescape) ?? "" }
 	public var notes: String { value("DESCRIPTION").map(Self.unescape) ?? "" }
 	public var isCompleted: Bool { value("STATUS")?.uppercased() == "COMPLETED" }
+	/// 済んだか、取りやめた。
+	var isClosed: Bool { isCompleted || value("STATUS")?.uppercased() == "CANCELLED" }
 	/// 繰り返しは RRULE だけでなく、日付を並べる RDATE だけでも作れる(RFC 5545 §3.8.5.2)。
 	/// 1 回だけ変えた繰り返しは、同じ資源に複数の VTODO がある。
 	public var isRecurring: Bool { count > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }

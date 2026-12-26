@@ -54,7 +54,7 @@ struct EventSheet: View {
 			.onChange(of: draft.details) { if !isEditing, draft.hasChanges { save() } }
 			.alert("予定を保存できません", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {} message: { if let failure { Text(failure) } }
 		}
-		.interactiveDismissDisabled(draft.hasChanges)
+		.keepsEdits(draft.hasChanges)
 	}
 
 	private var tint: Color { tints[draft.details.calendar] ?? .blue }

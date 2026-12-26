@@ -70,6 +70,14 @@ public final class CalendarModel {
 		return EventDraft(occurrence, text: text, device: device)
 	}
 
+	/// 通知から開く。その日へ移り、詳細を返す。その回がなくなっていれば nil。
+	public func open(_ href: String, startingAt start: Date) async -> EventDraft? {
+		select(start)
+		guard let item = try? await store.item(href), let text = item.current else { return nil }
+		return CalendarEvent(text, device: device)?.occurrences(in: DateInterval(start: start, duration: 1), href: href, list: item.list).first { $0.start == start }
+			.flatMap { EventDraft($0, text: text, device: device) }
+	}
+
 	/// 保存し、保存した後の回を開き直して返す。
 	public func save(_ draft: EventDraft, _ scope: EventScope, now: Date = .now) async throws -> EventDraft? {
 		let change = draft.saving(scope, now: now), start = draft.details.start.date

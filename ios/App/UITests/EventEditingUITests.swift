@@ -9,7 +9,7 @@ final class EventEditingUITests: XCTestCase {
 	override func setUp() async throws {
 		continueAfterFailure = false
 		try await server.setEvents([("Early", "0900", "1000")], repeating: "FREQ=DAILY;COUNT=5")
-		app.launch()
+		app.launchQuietly()
 		app.signIn(to: server)
 		app.show(.calendar)
 		XCTAssert(app.events("Early").firstMatch.waitForExistence(timeout: 10))

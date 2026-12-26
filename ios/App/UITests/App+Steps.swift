@@ -4,6 +4,12 @@ import XCTest
 extension XCUIApplication {
 	enum Screen: String { case reminders = "リマインダー", calendar = "カレンダー" }
 
+	/// 通知を切って開く。許可を尋ねる表示が、操作を遮らないようにする。
+	func launchQuietly() {
+		launchArguments = ["-notifiesTasks", "NO", "-notifiesEvents", "NO"]
+		launch()
+	}
+
 	/// 登録済みなら何もしない。
 	func signIn(to server: TestServer) {
 		let serverField = textFields["サーバー"]

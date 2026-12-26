@@ -30,6 +30,8 @@ targets:
         CFBundleShortVersionString: "0.1"
         CFBundleVersion: "1"
         UILaunchScreen: {}
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [dev.gigun.caldav-client.refresh]
         # パスワードを暗号化せずに送れる相手は、アプリの側でも自分自身だけに限っている。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

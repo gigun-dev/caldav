@@ -8,6 +8,8 @@ struct CalendarView: View {
 	private let account: Account
 	private let showReminders: () -> Void
 	private let enterPassword: () -> Void
+	private let setNotifications: () -> Void
+	@Environment(Session.self) private var session
 	@State private var model: CalendarModel
 	@State private var path = [Screen.day]
 	@State private var isChoosingCalendars = false
@@ -18,8 +20,8 @@ struct CalendarView: View {
 
 	private static let hiddenKey = "hiddenCalendars"
 
-	init(account: Account, showReminders: @escaping () -> Void, enterPassword: @escaping () -> Void) {
-		(self.account, self.showReminders, self.enterPassword) = (account, showReminders, enterPassword)
+	init(account: Account, showReminders: @escaping () -> Void, enterPassword: @escaping () -> Void, setNotifications: @escaping () -> Void) {
+		(self.account, self.showReminders, self.enterPassword, self.setNotifications) = (account, showReminders, enterPassword, setNotifications)
 		_model = State(initialValue: CalendarModel(store: account.store, hidden: Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? [])))
 	}
 
@@ -37,12 +39,18 @@ struct CalendarView: View {
 					DayView(model: model, days: days, tints: tints, notice: notice, bar: bar, writable: Set(writable.map(\.href)), newEvents: target?.href, opened: $opened, syncSoon: account.syncSoon)
 				}
 		}
-		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: calendars, hidden: model.hidden, setHidden: setHidden) }
+		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: calendars, hidden: model.hidden, setHidden: setHidden, setNotifications: { isChoosingCalendars = false; setNotifications() }) }
 		.sheet(isPresented: $isShowingNotices) { EventNoticesView(model: model, syncSoon: account.syncSoon) }
 		.sheet(item: $opened) { EventSheet(draft: $0, model: model, calendars: calendars, tints: tints, syncSoon: account.syncSoon) }
 		.environment(\.today, today)
 		.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in today = .now }
 		.task { await model.run() }
+		.onChange(of: session.notifier.opened, initial: true) { _, target in
+			guard let target, target.kind == .event, let start = target.start else { return }
+			session.notifier.opened = nil
+			(path, isChoosingCalendars, isShowingNotices) = ([.day], false, false)
+			Task { opened = await model.open(target.href, startingAt: start) }
+		}
 	}
 
 	private func setHidden(_ hidden: Set<String>) {

@@ -52,6 +52,24 @@ struct TestServer {
 		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
 	}
 
+	private func utc(in seconds: TimeInterval) -> String {
+		Date(timeIntervalSinceNow: seconds).formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)T\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)Z", timeZone: .gmt, calendar: Calendar(identifier: .gregorian)))
+	}
+	private let alarm = ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:PT0S", "END:VALARM"]
+
+	/// 期日と同じ時刻に鳴る。
+	func addTask(_ title: String, dueIn seconds: TimeInterval) async throws {
+		let due = utc(in: seconds)
+		let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VTODO", "UID:\(title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(title)", "DTSTART:\(due)", "DUE:\(due)"] + alarm + ["END:VTODO", "END:VCALENDAR", ""]
+		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
+	}
+
+	/// 始まりの時刻に鳴る。
+	func addEvent(_ title: String, startsIn seconds: TimeInterval) async throws {
+		let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VEVENT", "UID:\(title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(title)", "DTSTART:\(utc(in: seconds))", "DURATION:PT1H"] + alarm + ["END:VEVENT", "END:VCALENDAR", ""]
+		_ = try await send("PUT", calendar + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
+	}
+
 	/// 今日の予定をすべて入れ替える。時刻は「0900」の形。
 	func setEvents(_ events: [(title: String, start: String, end: String)], repeating rule: String = "FREQ=DAILY;COUNT=2") async throws {
 		for path in try await paths(in: calendar) { _ = try await send("DELETE", path) }
