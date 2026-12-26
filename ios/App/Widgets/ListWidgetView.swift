@@ -93,13 +93,15 @@ private struct Rows: View {
 		let rows = Array(list.rows.prefix(limit))
 		VStack(spacing: 0) {
 			ForEach(rows) { row in
-				Group {
+				HStack(spacing: 0) {
 					if list.isWritable {
-						Toggle(isOn: false, intent: CompleteReminder(href: row.href, occurrence: row.occurrence)) { title(row) }
+						// 題名は含めない。含めると、リストを開くつもりで題名を押しただけで済んでしまう。
+						Toggle(isOn: false, intent: CompleteReminder(href: row.href, occurrence: row.occurrence)) { Text(row.title) }
 							.toggleStyle(CircleStyle(tint: Color(listColor: list.color)))
 					} else {
-						HStack(spacing: 10) { Circle.mark(isOn: false, tint: .gray); title(row) }
+						CircleMark(isOn: false, tint: .gray)
 					}
+					Text(row.title).font(.footnote).lineLimit(1)
 				}
 				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
 			}
@@ -107,28 +109,26 @@ private struct Rows: View {
 			ForEach(rows.count ..< max(limit, rows.count), id: \.self) { _ in Color.clear }
 		}
 	}
-
-	private func title(_ row: WidgetContent.Row) -> some View {
-		Text(row.title).font(.footnote).lineLimit(1)
-	}
 }
 
 private struct CircleStyle: ToggleStyle {
 	let tint: Color
 
 	func makeBody(configuration: Configuration) -> some View {
-		HStack(spacing: 10) {
-			Circle.mark(isOn: configuration.isOn, tint: tint)
-			configuration.label
-		}
+		CircleMark(isOn: configuration.isOn, tint: tint)
 	}
 }
 
-private extension Circle {
-	static func mark(isOn: Bool, tint: Color) -> some View {
+private struct CircleMark: View {
+	let isOn: Bool
+	let tint: Color
+
+	var body: some View {
 		Circle().strokeBorder(isOn ? AnyShapeStyle(tint) : AnyShapeStyle(.tertiary), lineWidth: 1.5)
 			.overlay { if isOn { Circle().fill(tint).padding(3.5) } }
 			.frame(width: 22, height: 22)
+			// 行の高さいっぱいを、押せる範囲にする。
+			.frame(width: 32, alignment: .leading).frame(maxHeight: .infinity).contentShape(.rect)
 	}
 }
 

@@ -14,6 +14,8 @@ final class Session {
 
 	private(set) var state = State.loading
 	let notifier = Notifier()
+	/// 消している途中のアカウントを、通知やウィジェットの処理が開き直さないようにする。
+	@ObservationIgnored private var isSigningOut = false
 
 	private let folder = URL.applicationSupportDirectory.appending(path: "Account", directoryHint: .isDirectory)
 	private var settings: URL { folder.appending(path: "account.json") }
@@ -27,6 +29,7 @@ final class Session {
 			await account.updateWidgets()
 			await notifier.refresh(account.planner, mayAsk: false)
 			await account.sync()
+			await account.updateWidgets()
 		}
 	}
 
@@ -37,12 +40,18 @@ final class Session {
 		try? await account.store.complete(href, occurrence: occurrence, now: .now)
 		await account.updateWidgets()
 		var work = UIBackgroundTaskIdentifier.invalid
+		func finish() {
+			guard work != .invalid else { return }
+			UIApplication.shared.endBackgroundTask(work)
+			work = .invalid
+		}
 		// 時間切れで終えないと、iOS がアプリを終わらせる。送れなかった分は、次の同期で送る。
-		work = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(work) }
+		work = UIApplication.shared.beginBackgroundTask { finish() }
 		Task {
 			await notifier.refresh(account.planner, mayAsk: false)
 			await account.sync()
-			UIApplication.shared.endBackgroundTask(work)
+			await account.updateWidgets()
+			finish()
 		}
 	}
 
@@ -66,7 +75,7 @@ final class Session {
 	}
 
 	func open() {
-		guard case .loading = state else { return }
+		guard case .loading = state, !isSigningOut else { return }
 		do {
 			guard FileManager.default.fileExists(atPath: settings.path(percentEncoded: false)) else { return state = .signedOut }
 			let saved = try JSONDecoder().decode(Account.Settings.self, from: Data(contentsOf: settings))
@@ -84,6 +93,8 @@ final class Session {
 			let account = try Account(settings: saved, folder: folder)
 			// 最後に書く。途中で終わっても、次に開いたときは未登録に戻るだけ。
 			try JSONEncoder().encode(saved).write(to: settings, options: .atomic)
+			// 登録する前に押された古いウィジェットのリストは、もうない。
+			notifier.opened = nil
 			state = .ready(account)
 			account.syncSoon()
 		} catch { state = .failed }
@@ -93,7 +104,8 @@ final class Session {
 	func signOut() async {
 		guard case .ready(let account) = state else { return }
 		// 消し終えるまで登録画面を出さない。先に登録し直されると、新しいパスワードと保存先まで消してしまう。
-		state = .loading
+		(state, isSigningOut) = (.loading, true)
+		defer { isSigningOut = false }
 		await account.stop()
 		await notifier.clear(account.planner)
 		await account.store.removeWidgetContent()
