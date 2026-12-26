@@ -30,6 +30,7 @@ struct AccountView: View {
 		.task { await account.run() }
 		.task { await account.sync() }
 		.task { await account.keepNotifications(session.notifier) }
+		.task { await account.keepWidgets() }
 	}
 }
 

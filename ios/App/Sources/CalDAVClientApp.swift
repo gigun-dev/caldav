@@ -1,5 +1,6 @@
 import AppIntents
 import BackgroundTasks
+import CalDAVSync
 import SwiftUI
 
 @main
@@ -12,11 +13,13 @@ struct CalDAVClientApp: App {
 		let session = Session()
 		_session = State(initialValue: session)
 		AppDependencyManager.shared.add(dependency: session)
+		AppDependencyManager.shared.add(dependency: WidgetActions { await session.complete($0, occurrence: $1) })
 	}
 
 	var body: some Scene {
 		WindowGroup {
 			RootView().environment(session)
+				.onOpenURL { if let list = WidgetLink.list(in: $0) { session.notifier.opened = AlertTarget(list: list) } }
 		}
 		.onChange(of: scenePhase) { if scenePhase == .background { Task { await Self.scheduleRefresh() } } }
 		.backgroundTask(.appRefresh(Self.refresh)) {

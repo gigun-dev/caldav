@@ -113,12 +113,15 @@ public struct TaskList: Equatable, Sendable, Identifiable {
 public actor TaskStore {
 	private let db: Database
 	private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
+	/// ウィジェットに見せる内容の置き場所。
+	private var widgetFile: URL?
 
-	public init(path: String) throws {
+	public init(path: String, widgetFile: URL? = nil) throws {
 		let db = try Database(path: path)
 		try db.execute("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
 		try Self.migrate(db)
 		self.db = db
+		self.widgetFile = widgetFile
 	}
 
 	private static func migrate(_ db: Database) throws {
@@ -214,6 +217,27 @@ public actor TaskStore {
 		return try sorted(in: list).map { item, document in
 			TaskRow(href: item.href, document: document, hasConflict: conflicted.contains(item.href), refusal: item.refusal)
 		}
+	}
+
+	/// ウィジェットに見せる内容を書き直す。変わったときだけ真を返す。
+	/// 読むのと書くのを続けて行う。分けると、重なった呼び出しが古い内容で上書きする。
+	public func writeWidgetContent() throws -> Bool {
+		guard let widgetFile else { return false }
+		let content = WidgetContent(lists: try lists().filter(\.holdsTasks).map { list in
+			let all = try sorted(in: list.href), open = all.filter { !$0.document.isClosed }
+			return WidgetContent.List(href: list.href, name: list.name, color: list.color, isWritable: list.isWritable, count: open.count, hasClosed: open.count < all.count,
+				rows: open.prefix(WidgetContent.maxRows).map { WidgetContent.Row(href: $0.item.href, title: $0.document.title, occurrence: $0.document.occurrence) })
+		})
+		guard content != WidgetContent(contentsOf: widgetFile) else { return false }
+		try JSONEncoder().encode(content).write(to: widgetFile, options: .atomic)
+		return true
+	}
+
+	/// アカウントを消すとき。残った処理が後から呼んでも、もう書かない。
+	public func removeWidgetContent() {
+		guard let file = widgetFile else { return }
+		widgetFile = nil
+		try? FileManager.default.removeItem(at: file)
 	}
 
 	private func sorted(in list: String) throws -> [(item: StoredItem, document: TaskDocument)] {
@@ -387,9 +411,18 @@ public actor TaskStore {
 
 	/// 通知から完了にする。`due` は、知らせた回の期日。その間に終わったか次の回へ進んでいたら、何もしない。書けないリストでも同じ。
 	public func complete(_ href: String, due: Date?, now: Date, device: TimeZone = .current) throws {
+		try complete(href, now: now) { ($0.taskLines(["DUE"]).first ?? $0.taskLines(["DTSTART"]).first).flatMap { Due($0, device: device) }?.date == due }
+	}
+
+	/// ウィジェットから完了にする。通知からと同じく、見せた回がもう残っていなければ何もしない。
+	public func complete(_ href: String, occurrence: String?, now: Date) throws {
+		try complete(href, now: now) { $0.occurrence == occurrence }
+	}
+
+	private func complete(_ href: String, now: Date, if isSame: (TaskDocument) -> Bool) throws {
 		guard let item = try item(href), let text = item.current, try lists().first(where: { $0.href == item.list })?.isWritable == true else { return }
 		let document = TaskDocument(text)
-		guard !document.isClosed, (document.taskLines(["DUE"]).first ?? document.taskLines(["DTSTART"]).first).flatMap({ Due($0, device: device) })?.date == due else { return }
+		guard !document.isClosed, isSame(document) else { return }
 		try complete(href, now: now)
 	}
 
