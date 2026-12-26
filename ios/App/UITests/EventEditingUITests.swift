@@ -48,6 +48,56 @@ final class EventEditingUITests: XCTestCase {
 		try await expectOnServer("終日の予定") { $0.contains { $0.contains("SUMMARY:Lunch\r\n") && $0.contains("DTSTART;VALUE=DATE:") } }
 	}
 
+	private func chooseCustom() {
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '繰り返し'")).firstMatch.tap()
+		app.buttons["カスタム"].firstMatch.tap()
+		XCTAssert(app.navigationBars["カスタム"].waitForExistence(timeout: 5))
+	}
+
+	private func choose(_ name: String) {
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '頻度'")).firstMatch.tap()
+		app.buttons[name].firstMatch.tap()
+	}
+
+	func testカスタムの繰り返しは確定するまで変えない() async throws {
+		app.buttons["予定を追加"].tap()
+		XCTAssert(app.buttons["保存"].waitForExistence(timeout: 5))
+		titleField.typeText("Lunch")
+		chooseCustom()
+		choose("毎月")
+		app.navigationBars["カスタム"].buttons["キャンセル"].tap()
+		XCTAssert(app.navigationBars["カスタム"].waitForNonExistence(timeout: 5))
+		XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '繰り返し: '")).firstMatch.exists)
+
+		chooseCustom()
+		choose("毎月")
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '毎' AND label CONTAINS '1か月'")).firstMatch.tap()
+		app.pickerWheels.element(boundBy: 0).adjust(toPickerWheelValue: "2")
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '毎' AND label CONTAINS '2か月'")).firstMatch.tap()
+		app.buttons["週と曜日…"].tap()
+		app.pickerWheels.element(boundBy: 0).adjust(toPickerWheelValue: "最終")
+		app.pickerWheels.element(boundBy: 1).adjust(toPickerWheelValue: "平日")
+		XCTAssert(app.staticTexts["繰り返し: 2か月ごとの最後の平日"].waitForExistence(timeout: 3))
+		app.navigationBars["カスタム"].buttons["完了"].tap()
+		XCTAssert(app.buttons["繰り返し: 2か月ごとの最後の平日"].waitForExistence(timeout: 5))
+		app.buttons["保存"].tap()
+		try await expectOnServer("選んだ規則") { $0.contains { $0.contains("SUMMARY:Lunch\r\n") && $0.contains("RRULE:FREQ=MONTHLY;INTERVAL=2;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR\r\n") } }
+	}
+
+	/// 毎年の間隔は 100 まで。ホイールを開いたまま単位を変えると、選んでいた行がなくなる。
+	func test間隔を大きくしてから毎年にすると上限に収まる() {
+		app.buttons["予定を追加"].tap()
+		XCTAssert(app.buttons["保存"].waitForExistence(timeout: 5))
+		chooseCustom()
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '毎' AND label CONTAINS '1日'")).firstMatch.tap()
+		let wheel = app.pickerWheels.element(boundBy: 0)
+		for _ in 0 ..< 6 { wheel.swipeUp(velocity: .fast) }
+		XCTAssert(app.buttons.matching(NSPredicate(format: "label MATCHES '毎.*[1-9][0-9]{2}日'")).firstMatch.waitForExistence(timeout: 5))
+		choose("毎年")
+		XCTAssert(app.staticTexts["繰り返し: 100年ごと"].waitForExistence(timeout: 3))
+		XCTAssertEqual(wheel.value as? String, "100")
+	}
+
 	func testこの予定のみを変え今後を消す() async throws {
 		open("Early")
 		addToTitle("X")
