@@ -4,6 +4,8 @@ import Foundation
 public struct EventOccurrence: Equatable, Sendable, Identifiable {
 	/// 同じ予定の別の回とも区別できる。
 	public let id: String
+	/// 変える前にその回が始まるはずだった日時。繰り返しのどの回かを表す。
+	let key: Date
 	public let href: String
 	public let list: String
 	public let title: String
@@ -21,7 +23,7 @@ public struct EventOccurrence: Equatable, Sendable, Identifiable {
 
 /// 1 つの資源の予定。繰り返しと、回ごとに変えたものを含む。仕様は docs/modeling/20。
 struct CalendarEvent: Sendable {
-	private struct Version: Sendable {
+	struct Version: Sendable {
 		let title: String, location: String, start: Due
 		/// 日の長さは夏時間で変わるので、日数と秒を分けて持つ。
 		let days: Int, seconds: TimeInterval
@@ -39,7 +41,9 @@ struct CalendarEvent: Sendable {
 				if start.hasTime { length.seconds = end.date.timeIntervalSince(start.date) }
 				else { length.days = Calendar.gregorian(device).dateComponents([.day], from: start.date, to: end.date).day ?? 1 }
 			} else if let duration = line("DURATION") {
-				length = Self.duration(duration.value)
+				// 負の長さは予定の長さにはならないので、0 とみなす。
+				let (days, seconds) = iCalendarDuration(duration.value)
+				length = (max(days, 0), max(TimeInterval(seconds), 0))
 			}
 			days = max(length.days, start.hasTime ? 0 : 1)
 			seconds = start.hasTime ? max(length.seconds, 0) : 0
@@ -48,34 +52,15 @@ struct CalendarEvent: Sendable {
 		func end(from start: Date) -> Date {
 			(Calendar.gregorian(self.start.timeZone).date(byAdding: .day, value: days, to: start) ?? start).addingTimeInterval(seconds)
 		}
-
-		/// RFC 5545 §3.3.6。負の長さは予定の長さにはならないので、0 とみなす。
-		private static func duration(_ text: String) -> (days: Int, seconds: TimeInterval) {
-			var days = 0, seconds = 0, number = 0
-			guard !text.hasPrefix("-") else { return (0, 0) }
-			for c in text.uppercased() {
-				if let digit = c.wholeNumberValue { number = min(number * 10 + digit, 1_000_000); continue }
-				switch c {
-				case "W": days += number * 7
-				case "D": days += number
-				case "H": seconds += number * 3600
-				case "M": seconds += number * 60
-				case "S": seconds += number
-				default: break
-				}
-				number = 0
-			}
-			return (days, TimeInterval(seconds))
-		}
 	}
 
-	private let master: Version?
+	let master: Version?
 	/// 回ごとに変えたもの。鍵は、変える前にその回が始まるはずだった日時。
-	private let changed: [Date: Version]
-	private let rule: RepeatRule?
-	private let added: [Date]
-	private let excluded: Set<Date>
-	private let isRecurring: Bool
+	let changed: [Date: Version]
+	let rule: RepeatRule?
+	let added: [Date]
+	let excluded: Set<Date>
+	let isRecurring: Bool
 	/// 繰り返しを計算できず、最初の回だけを出す。
 	let isIncomplete: Bool
 
@@ -119,10 +104,23 @@ struct CalendarEvent: Sendable {
 		(self.master, self.changed, self.rule, self.added, self.excluded, isIncomplete) = (master, changed, rule, added, excluded, !readable)
 	}
 
+	/// 出す回が残っていない。すべての回を除くと、こうなる。
+	var isEmpty: Bool {
+		guard changed.isEmpty, !isIncomplete else { return false }
+		guard let master else { return true }
+		guard excluded.contains(master.start.date), added.allSatisfy(excluded.contains) else { return false }
+		guard let rule else { return true }
+		if case .count(let count) = rule.end {
+			// 除いた数より回数が多ければ、必ず残る。先に見て、大きな回数を並べないようにする。
+			return count <= excluded.count && (try? rule.dates(after: master.start, from: master.start.date, until: .distantFuture))?.allSatisfy(excluded.contains) ?? false
+		}
+		return (try? rule.next(after: master.start, beyond: master.start.date, except: excluded)) == .some(nil)
+	}
+
 	/// `span` に少しでもかかる回。
 	func occurrences(in span: DateInterval, href: String, list: String) -> [EventOccurrence] {
 		func occurrence(_ version: Version, id: Date, start: Date) -> EventOccurrence? {
-			let found = EventOccurrence(id: "\(href)#\(Int(id.timeIntervalSinceReferenceDate))", href: href, list: list, title: version.title, location: version.location,
+			let found = EventOccurrence(id: "\(href)#\(Int(id.timeIntervalSinceReferenceDate))", key: id, href: href, list: list, title: version.title, location: version.location,
 				start: start, end: version.end(from: start), isAllDay: !version.start.hasTime, isRecurring: isRecurring)
 			return !version.isCancelled && found.overlaps(span) ? found : nil
 		}
@@ -136,4 +134,22 @@ struct CalendarEvent: Sendable {
 		}
 		return found
 	}
+}
+
+/// RFC 5545 §3.3.6。前なら、どちらも負。
+func iCalendarDuration(_ text: String) -> (days: Int, seconds: Int) {
+	var days = 0, seconds = 0, number = 0
+	for c in text.uppercased() {
+		if let digit = c.wholeNumberValue { number = min(number * 10 + digit, 1_000_000); continue }
+		switch c {
+		case "W": days += number * 7
+		case "D": days += number
+		case "H": seconds += number * 3600
+		case "M": seconds += number * 60
+		case "S": seconds += number
+		default: break
+		}
+		number = 0
+	}
+	return text.hasPrefix("-") ? (-days, -seconds) : (days, seconds)
 }

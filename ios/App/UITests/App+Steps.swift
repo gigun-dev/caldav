@@ -24,6 +24,9 @@ extension XCUIApplication {
 		}
 	}
 
+	/// 日の画面の予定。
+	func events(_ title: String) -> XCUIElementQuery { descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title + "、")) }
+
 	/// 前に開いていた画面を覚えているので、違えば切り替える。
 	func show(_ screen: Screen) {
 		let isCalendar = buttons["今日"].firstMatch, isReminders = navigationBars["マイリスト"]

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 1 つの VTODO 資源の iCalendar 全文と、その部分的な書き換え。
+/// 1 つの資源(VTODO か VEVENT)の iCalendar 全文と、その部分的な書き換え。
 ///
 /// 値の型(題名、期日…)に読み替えて組み立て直す作りにはしない。クライアントが知らない項目
 /// (Apple の独自項目、VALARM、VTIMEZONE)を落とすと、同じリストを使う純正の内容を壊すため。
@@ -61,6 +61,14 @@ public struct TaskDocument: Sendable {
 	}
 
 	private(set) var lines: [Line]
+	/// 書き換える部品の種類。1 つの資源に種類は 1 つしか入らない(RFC 4791 §4.1)。
+	let kind: String
+
+	init(lines: [Line]) {
+		self.lines = lines
+		let first = lines.first { ["BEGIN:VTODO", "BEGIN:VEVENT"].contains($0.logical.uppercased()) }
+		kind = first?.value.uppercased() ?? "VTODO"
+	}
 
 	public init(_ text: String) {
 		// Swift は "\r\n" を 1 文字として扱い、"\n" での分割に掛からない。UTF-8 の列で分ける。
@@ -76,7 +84,7 @@ public struct TaskDocument: Sendable {
 				lines.append(Line(raw: line, logical: line))
 			}
 		}
-		self.lines = lines
+		self.init(lines: lines)
 	}
 
 	/// 改行は必ず CRLF。XML の読み取りは CRLF を LF に変えるので、受け取り方で全文が変わらないように揃える。
@@ -99,18 +107,20 @@ public struct TaskDocument: Sendable {
 		return found
 	}
 
-	var taskCount: Int { lines.count { $0.logical.uppercased() == "BEGIN:VTODO" } }
+	/// 部品の数。1 回だけ変えた繰り返しは、同じ資源に複数の部品がある。
+	var count: Int { lines.count { $0.logical.uppercased() == "BEGIN:\(kind)" } }
+	var isTask: Bool { kind == "VTODO" && count > 0 }
 
-	/// 最初の VTODO 直下の行の位置。VALARM など入れ子の中は含めない。
+	/// 最初の部品の直下の行の位置。VALARM など入れ子の中は含めない。
 	private var taskLineIndices: [Int] {
 		var found: [Int] = [], stack: [String] = []
 		for (i, line) in lines.enumerated() {
 			switch line.name {
 			case "BEGIN": stack.append(line.value.uppercased())
 			case "END":
-				if stack.popLast() == "VTODO" { return found }
+				if stack.popLast() == kind { return found }
 			default:
-				if stack.last == "VTODO" { found.append(i) }
+				if stack.last == kind { found.append(i) }
 			}
 		}
 		return found
@@ -124,7 +134,7 @@ public struct TaskDocument: Sendable {
 		taskLineIndices.lazy.map { lines[$0] }.first { $0.name == name }?.value
 	}
 
-	/// `names` の行をすべて `new` に置き換える。元の位置に入れ、なければ VTODO の先頭側の末尾(入れ子の前)に足す。
+	/// `names` の行をすべて `new` に置き換える。元の位置に入れ、なければ部品の先頭側の末尾(入れ子の前)に足す。
 	mutating func replace(_ names: Set<String>, with new: [Line]) {
 		let task = taskLineIndices
 		let old = task.filter { names.contains(lines[$0].name) }
@@ -134,7 +144,7 @@ public struct TaskDocument: Sendable {
 	}
 
 	private func insertionPoint(after task: [Int]) -> Int? {
-		guard let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { return nil }
+		guard let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:\(kind)" }) else { return nil }
 		// 入れ子の前にある最後の行の次。VALARM の後ろに直下の項目がある文書でも、入れ子の中には入らない。
 		var i = begin + 1
 		while i < lines.count, lines[i].name != "BEGIN", lines[i].name != "END" { i += 1 }
@@ -147,17 +157,17 @@ public struct TaskDocument: Sendable {
 
 	// MARK: 通知
 
-	/// 最初の VTODO の中の VALARM と、その VTODO の終わり。
+	/// 最初の部品の中の VALARM と、その部品の終わり。
 	private var alarmLayout: (alarms: [Range<Int>], end: Int?) {
 		var found: [Range<Int>] = [], stack: [String] = [], start = 0
 		for (i, line) in lines.enumerated() {
 			if line.name == "BEGIN" {
-				if stack.last == "VTODO", line.value.uppercased() == "VALARM" { start = i }
+				if stack.last == kind, line.value.uppercased() == "VALARM" { start = i }
 				stack.append(line.value.uppercased())
 			} else if line.name == "END" {
 				let closed = stack.popLast()
-				if closed == "VTODO" { return (found, i) }
-				if closed == "VALARM", stack.last == "VTODO" { found.append(start ..< i + 1) }
+				if closed == kind { return (found, i) }
+				if closed == "VALARM", stack.last == kind { found.append(start ..< i + 1) }
 			}
 		}
 		return (found, nil)
@@ -190,7 +200,7 @@ public struct TaskDocument: Sendable {
 
 	/// TZID を使う文書には、その定義が要る(RFC 5545 §3.6.5)。
 	mutating func addTimeZone(_ zone: TimeZone, around date: Date) {
-		guard timeZones()[zone.identifier] == nil, let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { return }
+		guard timeZones()[zone.identifier] == nil, let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:\(kind)" }) else { return }
 		lines.insert(contentsOf: zone.definition(around: date).map { Line($0) }, at: begin)
 	}
 
@@ -200,7 +210,7 @@ public struct TaskDocument: Sendable {
 		let mine = timeZones(), theirs = other.timeZones()
 		for (id, zone) in theirs.sorted(by: { $0.key < $1.key }) where mine[id] == nil {
 			guard added.contains(where: { $0.logical.contains("TZID=\(id)") || $0.logical.contains("TZID=\"\(id)\"") }),
-				let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:VTODO" }) else { continue }
+				let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:\(kind)" }) else { continue }
 			lines.insert(contentsOf: zone, at: begin)
 		}
 	}
@@ -251,7 +261,7 @@ extension TaskDocument {
 	public var isCompleted: Bool { value("STATUS")?.uppercased() == "COMPLETED" }
 	/// 繰り返しは RRULE だけでなく、日付を並べる RDATE だけでも作れる(RFC 5545 §3.8.5.2)。
 	/// 1 回だけ変えた繰り返しは、同じ資源に複数の VTODO がある。
-	public var isRecurring: Bool { taskCount > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }
+	public var isRecurring: Bool { count > 1 || !properties(["RRULE", "RDATE", "RECURRENCE-ID"]).isEmpty }
 	/// 題名のほかに、消えると困る中身があるか。
 	var hasDetails: Bool {
 		let details = [FieldGroup.schedule, .url].flatMap(\.names) + ["LOCATION", "ATTACH", "CATEGORIES"]
@@ -297,9 +307,12 @@ extension TaskDocument {
 		touch(now)
 	}
 
-	private mutating func setText(_ name: String, _ text: String) {
+	mutating func setText(_ name: String, _ text: String) {
 		replace([name], with: text.isEmpty ? [] : [Line("\(name):\(Self.escape(text))")])
 	}
+
+	/// 日時を変えた版の番号(RFC 5545 §3.8.7.4)。
+	var sequence: Int? { value("SEQUENCE").flatMap { Int($0) } }
 
 	mutating func touch(_ now: Date) {
 		let stamp = Self.utc(now)

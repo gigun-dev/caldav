@@ -28,6 +28,9 @@ struct DayTimeline: View {
 	let day: Date
 	let blocks: [DaySchedule.Block]
 	let tints: [String: Color]
+	/// 詳細で開いている予定。濃く塗る。
+	var selected: String?
+	let open: (EventOccurrence) -> Void
 
 	var body: some View {
 		GeometryReader { geometry in
@@ -50,9 +53,12 @@ struct DayTimeline: View {
 			.accessibilityHidden(true)
 			ForEach(blocks) { block in
 				let frame = DayMetrics.frame(block, width: geometry.size.width)
-				EventBlock(block: block, tint: tints[block.occurrence.list] ?? .blue, height: frame.height - 1)
-					.frame(width: max(0, frame.width - 1), height: frame.height - 1)
-					.offset(x: frame.minX, y: frame.minY + 0.5)
+				Button { open(block.occurrence) } label: {
+					EventBlock(block: block, tint: tints[block.occurrence.list] ?? .blue, height: frame.height - 1, isSelected: block.id == selected)
+				}
+				.buttonStyle(.plain)
+				.frame(width: max(0, frame.width - 1), height: frame.height - 1)
+				.offset(x: frame.minX, y: frame.minY + 0.5)
 			}
 			TimelineView(.everyMinute) { context in
 				if Calendar.current.isDate(context.date, inSameDayAs: day) { NowLine(now: context.date) }
@@ -84,6 +90,7 @@ private struct EventBlock: View {
 	let block: DaySchedule.Block
 	let tint: Color
 	let height: CGFloat
+	let isSelected: Bool
 
 	private var event: EventOccurrence { block.occurrence }
 	private var isTiny: Bool { height < 20 }
@@ -104,17 +111,17 @@ private struct EventBlock: View {
 						Image(systemName: detail.icon).font(.system(size: 9))
 						Text(detail.text).font(.system(size: 11)).monospacedDigit()
 					}
-					.foregroundStyle(tint.readable(0.2))
+					.foregroundStyle(isSelected ? .white : tint.readable(0.2))
 				}
 			}
-			.foregroundStyle(tint.readable(0.5))
+			.foregroundStyle(isSelected ? .white : tint.readable(0.5))
 			.lineLimit(1)
 			Spacer(minLength: 0)
 		}
 		.padding(.horizontal, 3)
 		.padding(.vertical, isTiny ? 1.5 : 4)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-		.background(tint.opacity(0.15), in: .rect(cornerRadius: 4))
+		.background(tint.opacity(isSelected ? 1 : 0.15), in: .rect(cornerRadius: 4))
 		.clipShape(.rect(cornerRadius: 4))
 		.accessibilityElement(children: .ignore)
 		.accessibilityLabel([event.displayTitle, spokenTime, event.location, event.isRecurring ? "繰り返し" : ""].filter { !$0.isEmpty }.joined(separator: "、"))

@@ -14,10 +14,8 @@ final class CalendarUITests: XCTestCase {
 		app.show(.calendar)
 	}
 
-	private func events(_ title: String) -> XCUIElementQuery {
-		app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title + "、"))
-	}
-	private func event(_ title: String) -> XCUIElement { events(title).firstMatch }
+	private func events(_ title: String) -> XCUIElementQuery { app.events(title) }
+	private func event(_ title: String) -> XCUIElement { app.events(title).firstMatch }
 	/// 選んでいる日。
 	private var selectedDay: String { app.buttons.matching(NSPredicate(format: "selected == true AND label CONTAINS '曜日'")).firstMatch.label }
 	private func label(_ days: Int) -> String {

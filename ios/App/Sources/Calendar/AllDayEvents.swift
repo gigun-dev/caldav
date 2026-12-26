@@ -5,6 +5,7 @@ import SwiftUI
 struct AllDayEvents: View {
 	let events: [EventOccurrence]
 	let tints: [String: Color]
+	let open: (EventOccurrence) -> Void
 	private static let row: CGFloat = 26
 
 	var body: some View {
@@ -15,7 +16,7 @@ struct AllDayEvents: View {
 				.accessibilityHidden(true)
 			ScrollView {
 				LazyVGrid(columns: Array(repeating: GridItem(spacing: 2), count: columns), spacing: 2) {
-					ForEach(events) { pill($0) }
+					ForEach(events) { event in Button { open(event) } label: { pill(event) }.buttonStyle(.plain) }
 				}
 			}
 			.scrollBounceBehavior(.basedOnSize)

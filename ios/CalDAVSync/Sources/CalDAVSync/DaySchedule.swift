@@ -87,15 +87,26 @@ public struct DaySchedule: Equatable, Sendable {
 
 /// 続いた日の予定。
 public struct Agenda: Equatable, Sendable {
-	/// 繰り返しを計算できず、最初の回だけを出している予定。
-	public struct Incomplete: Equatable, Sendable, Identifiable {
-		public let id: String
+	/// 利用者に知らせる予定。
+	public struct Notice: Equatable, Sendable, Identifiable {
+		public enum Kind: Hashable, Sendable {
+			/// 繰り返しを計算できず、最初の回だけを出している。
+			case incomplete
+			/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
+			case conflict
+			/// サーバーが受け付けなかった。値は状態コード。
+			case rejected(Int)
+		}
+
+		public var id: String { "\(href) \(kind)" }
+		public let href: String
 		public let title: String
+		public let kind: Kind
 	}
 
 	/// 鍵はその日の 0 時。
 	public fileprivate(set) var days: [Date: DaySchedule] = [:]
-	public fileprivate(set) var incomplete: [Incomplete] = []
+	public fileprivate(set) var notices: [Notice] = []
 
 	public init() {}
 }
@@ -116,9 +127,11 @@ public actor EventLibrary {
 		var agenda = Agenda()
 		guard let last = days.last else { return agenda }
 		var occurrences: [EventOccurrence] = []
+		let (conflicted, rejected) = try await store.troubles()
 		for (href, list, event) in try await events(hidden: hidden, device: device) {
 			occurrences += event.occurrences(in: DateInterval(start: first, end: last.end), href: href, list: list)
-			if event.isIncomplete { agenda.incomplete.append(.init(id: href, title: event.title)) }
+			let kinds: [Agenda.Notice.Kind?] = [event.isIncomplete ? .incomplete : nil, conflicted.contains(href) ? .conflict : nil, rejected[href].map { .rejected($0) }]
+			agenda.notices += kinds.compactMap { $0 }.map { .init(href: href, title: event.title, kind: $0) }
 		}
 		for day in days { agenda.days[day.start] = DaySchedule(occurrences, on: day, calendar: calendar) }
 		return agenda

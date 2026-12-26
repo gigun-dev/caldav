@@ -9,7 +9,7 @@ extension TaskDocument {
 		guard isRecurring else { markCompleted(now); return nil }
 		let rules = taskLines(["RRULE"])
 		// 回ごとに内容を変えたものと、日付を足したもの(RDATE)は、次の回へ進めると残りの回が崩れる。
-		guard taskCount == 1, properties(["RDATE", "RECURRENCE-ID"]).isEmpty, rules.count == 1,
+		guard count == 1, properties(["RDATE", "RECURRENCE-ID"]).isEmpty, rules.count == 1,
 			let startLine = taskLines(["DTSTART"]).first ?? taskLines(["DUE"]).first, let start = Due(startLine, device: device),
 			let due = (taskLines(["DUE"]).first ?? startLine).due(device), start.hasTime == due.hasTime
 		else { throw TaskEditError.recurringCompletionUnsupported }
@@ -29,7 +29,7 @@ extension TaskDocument {
 		var record = self
 		if case .count(let count) = rule.end {
 			rule.end = .count(count - 1)
-			replace(["RRULE"], with: [Line("RRULE:" + rule.value(for: due, device: device))])
+			replace(["RRULE"], with: [Line("RRULE:" + rule.value(for: due))])
 		}
 		for (name, old, date) in [("DTSTART", start, next), ("DUE", due, nextDue)] {
 			// 時間帯の名前などは元のまま残し、値だけを替える。
@@ -47,18 +47,23 @@ extension TaskDocument {
 		replace(["RRULE", "EXDATE", "X-APPLE-SORT-ORDER"], with: [])
 		replace(["UID"], with: [Line("UID:\(UUID().uuidString)")])
 		replace(["CREATED"], with: [Line("CREATED:\(Self.utc(now))")])
+		renewAlarmIDs()
+		markCompleted(now)
+	}
+
+	/// 写した項目の通知に、元と違う番号を付ける。
+	mutating func renewAlarmIDs() {
 		setAlarms(alarms.map { alarm in
 			let id = UUID().uuidString
 			return alarm.map { ["UID", "X-WR-ALARMUID"].contains($0.name) ? $0.replacingValue(id) : $0 }
 		})
-		markCompleted(now)
 	}
 
 	/// 日時で決めた通知を動かす。期日からの長さで決まる通知は、期日に付いてくる。
-	private mutating func shiftAlarms(by seconds: TimeInterval) {
+	mutating func shiftAlarms(by seconds: TimeInterval) {
 		setAlarms(alarms.map { alarm in
-			// 場所の通知の日時は飾りで、純正も動かさない(docs/modeling/06)。
-			guard !alarm.contains(where: { $0.name == "X-APPLE-PROXIMITY" }) else { return alarm }
+			// 場所の通知と「通知なし」の印の日時は飾りで、純正も動かさない(docs/modeling/06)。
+			guard !alarm.contains(where: { $0.name == "X-APPLE-PROXIMITY" || $0.logical.uppercased() == "ACTION:NONE" }) else { return alarm }
 			return alarm.filter { $0.name != "ACKNOWLEDGED" }.map { line in
 				guard line.name == "TRIGGER", let date = Calendar.gregorian(.gmt).date(iCalendar: line.value) else { return line }
 				return line.replacingValue(Self.utc(date.addingTimeInterval(seconds)))
@@ -73,7 +78,7 @@ extension TaskDocument.Line {
 }
 
 extension Due {
-	fileprivate func value(at date: Date, utc: Bool) -> String {
+	func value(at date: Date, utc: Bool) -> String {
 		let calendar = Calendar.gregorian(timeZone)
 		return !hasTime ? calendar.iCalendarDay(date) : utc ? TaskDocument.utc(date) : calendar.iCalendarTime(date)
 	}

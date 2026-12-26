@@ -3,7 +3,7 @@ import Foundation
 /// 別の端末の代わり。`bun run test/support/in-memory-server.ts` が動いていること。
 struct TestServer {
 	let url = ProcessInfo.processInfo.environment["CALDAV_TEST_URL"] ?? "http://127.0.0.1:18900"
-	private let list = "/dav/calendars/u/tasks/"
+	private let list = "/dav/calendars/u/tasks/", calendar = "/dav/calendars/u/calendar/"
 
 	private func send(_ method: String, _ path: String, headers: [String: String] = [:], body: String? = nil) async throws -> (Int, String) {
 		var request = URLRequest(url: URL(string: url + path)!)
@@ -16,8 +16,8 @@ struct TestServer {
 		return ((response as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
 	}
 
-	private func paths() async throws -> [String] {
-		let (_, body) = try await send("PROPFIND", list, headers: ["Depth": "1"])
+	private func paths(in home: String? = nil) async throws -> [String] {
+		let (_, body) = try await send("PROPFIND", home ?? list, headers: ["Depth": "1"])
 		return body.matches(of: /<d:href>([^<]+\.ics)<\/d:href>/).map { String($0.1) }
 	}
 
@@ -54,9 +54,7 @@ struct TestServer {
 
 	/// 今日の予定をすべて入れ替える。時刻は「0900」の形。
 	func setEvents(_ events: [(title: String, start: String, end: String)], repeating rule: String = "FREQ=DAILY;COUNT=2") async throws {
-		let calendar = "/dav/calendars/u/calendar/"
-		let (_, body) = try await send("PROPFIND", calendar, headers: ["Depth": "1"])
-		for path in body.matches(of: /<d:href>([^<]+\.ics)<\/d:href>/).map({ String($0.1) }) { _ = try await send("DELETE", path) }
+		for path in try await paths(in: calendar) { _ = try await send("DELETE", path) }
 		let day = Date.now.formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
 		for event in events {
 			let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VEVENT", "UID:\(event.title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(event.title)",
@@ -65,8 +63,15 @@ struct TestServer {
 		}
 	}
 
+	/// 予定の全文。
+	func events() async throws -> [String] {
+		var found: [String] = []
+		for path in try await paths(in: calendar) { found.append(try await send("GET", path).1) }
+		return found
+	}
+
 	func rename(_ title: String, to new: String) async throws {
-		for path in try await paths() {
+		for path in try await paths() + paths(in: calendar) {
 			let text = try await send("GET", path).1
 			guard text.contains("SUMMARY:\(title)\r\n") else { continue }
 			_ = try await send("PUT", path, headers: ["Content-Type": "text/calendar; charset=utf-8"], body: text.replacingOccurrences(of: "SUMMARY:\(title)\r\n", with: "SUMMARY:\(new)\r\n"))

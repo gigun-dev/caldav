@@ -57,6 +57,32 @@ public final class CalendarModel {
 		await loadAll()
 	}
 
+	// MARK: 予定の編集
+
+	public func newEvent(in list: String, now: Date = .now) -> EventDraft { EventDraft(on: selected, in: list, now: now, device: device) }
+
+	/// 詳細を開く。表示した後に消えていれば nil。
+	public func open(_ occurrence: EventOccurrence) async -> EventDraft? {
+		guard let text = try? await store.item(occurrence.href)?.current else { return nil }
+		return EventDraft(occurrence, text: text, device: device)
+	}
+
+	/// 保存し、保存した後の回を開き直して返す。
+	public func save(_ draft: EventDraft, _ scope: EventScope, now: Date = .now) async throws -> EventDraft? {
+		let change = draft.saving(scope, now: now), start = draft.details.start.date
+		try await store.apply(change)
+		guard let href = change.href, let text = try await store.item(href)?.current, let event = CalendarEvent(text, device: device) else { return nil }
+		let found = event.occurrences(in: DateInterval(start: start, duration: 1), href: href, list: draft.details.calendar).filter { $0.start == start }
+		// 別の回が同じ時刻に始まることもある。
+		return (found.first { $0.key == draft.occurrence?.key } ?? found.first).flatMap { EventDraft($0, text: text, device: device) }
+	}
+
+	public func delete(_ draft: EventDraft, _ scope: EventScope, now: Date = .now) async throws { try await store.apply(draft.deleting(scope, now: now)) }
+
+	public func conflicts(for href: String) async -> [Conflict] { (try? await store.conflicts(for: href)) ?? [] }
+
+	public func resolve(_ conflict: Conflict, useAlternative: Bool) async throws { try await store.resolve(conflict, useAlternative: useAlternative) }
+
 	/// 月の画面で見ている月を伝える。
 	public func show(month new: Date) {
 		month = calendar.startOfMonth(new)

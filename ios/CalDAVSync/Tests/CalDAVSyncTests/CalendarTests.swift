@@ -126,7 +126,7 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 	private static func schedule(_ events: [(String, String, String)]) -> DaySchedule {
 		DaySchedule(events.map { title, start, end in
 			let allDay = start.count == 8
-			return EventOccurrence(id: title, href: title, list: "l", title: title, location: "", start: date(start), end: date(end), isAllDay: allDay, isRecurring: false)
+			return EventOccurrence(id: title, key: .distantPast, href: title, list: "l", title: title, location: "", start: date(start), end: date(end), isAllDay: allDay, isRecurring: false)
 		}, on: day, calendar: .gregorian(tokyo))
 	}
 
@@ -203,7 +203,7 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 
 	private static func bars(_ week: Int, _ events: [(String, String, String)]) -> MonthBars {
 		MonthBars(events.map { title, start, end in
-			EventOccurrence(id: title, href: title, list: "l", title: title, location: "", start: date(start), end: date(end), isAllDay: start.count == 8, isRecurring: false)
+			EventOccurrence(id: title, key: .distantPast, href: title, list: "l", title: title, location: "", start: date(start), end: date(end), isAllDay: start.count == 8, isRecurring: false)
 		}, in: MonthWeek.weeks(of: date("20261201"), calendar: calendar())[week], calendar: calendar())
 	}
 	/// 「段 題名 始まりの日..終わりの日」。日は週の中の位置。
@@ -271,7 +271,7 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 			try await library.agenda(from: date("20270103"), count: 3, hidden: hidden, device: tokyo).days.sorted { $0.key < $1.key }.map { $0.value.timed.map(\.occurrence.title) }
 		}
 		#expect(try await titles() == [[], ["朝会"], ["朝会"]])
-		#expect(try await library.agenda(from: date("20270103"), count: 1, device: tokyo).incomplete.map(\.title) == ["計算できない"])
+		#expect(try await library.agenda(from: date("20270103"), count: 1, device: tokyo).notices.map(\.title) == ["計算できない"])
 		#expect(try await titles(hidden: [calendar]) == [[], [], []])
 
 		// 読み取った結果の使い回しが、変更を隠さない。

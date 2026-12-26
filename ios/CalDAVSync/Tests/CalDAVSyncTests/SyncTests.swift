@@ -285,6 +285,50 @@ struct RealServerTests {
 		#expect(try await locked.engine.sync() == .needsCredentials)
 	}
 
+	/// 書いた内容を、本物のサーバーの検査が受け付けること。
+	@Test(arguments: ["TZID=Asia/Tokyo:", "VALUE=DATE:"]) @MainActor func `予定の作成・1 回だけの変更・今後の変更・削除をサーバーが受け付ける`(_ form: String) async throws {
+		let url = try #require(ProcessInfo.processInfo.environment["CALDAV_TEST_URL"]), address = try ServerAddress(server: url, userName: "u")
+		let transport = address.transport { "p" }
+		let account = try await AccountDiscovery(address: address, transport: transport).run()
+		let store = try TaskStore(path: ":memory:"), sync = AccountSync(store: store, transport: transport, home: account.home)
+		let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo")), calendar = Calendar.gregorian(tokyo)
+		let model = CalendarModel(store: store, hidden: [], now: now, device: tokyo)
+		#expect(try await sync.sync() == .finished)
+
+		var draft = model.newEvent(in: "/dav/calendars/u/calendar/", now: now)
+		(draft.details.title, draft.details.rule) = ("繰り返し", RepeatRule(.daily, end: .count(6)))
+		draft.details.alerts = [EventAlert(seconds: -600)]
+		if form.hasPrefix("VALUE") { draft.details.setAllDay(true, now: now, device: tokyo) }
+		let first = try #require(try await model.save(draft, .following, now: now)), href = try #require(first.occurrence?.href)
+		func day(_ offset: Int) async throws -> EventDraft {
+			let start = try #require(calendar.date(byAdding: .day, value: offset, to: first.details.start.date))
+			let text = try #require(try await store.item(href)?.current), event = try #require(CalendarEvent(text, device: tokyo))
+			let found = try #require(event.occurrences(in: DateInterval(start: start, duration: 1), href: href, list: first.details.calendar).first)
+			return try #require(EventDraft(found, text: text, device: tokyo))
+		}
+		func accepted() async throws {
+			#expect(try await sync.sync() == .finished)
+			#expect(try await store.troubles().rejected.isEmpty)
+		}
+		try await accepted()
+		var one = try await day(1)
+		one.details.title = "1 回だけ"
+		_ = try await model.save(one, .this, now: now)
+		try await accepted()
+		var rest = try await day(3)
+		rest.details.setStart(try #require(calendar.date(byAdding: .day, value: 1, to: rest.details.start.date)))
+		let second = try #require(try await model.save(rest, .following, now: now)), split = try #require(second.occurrence?.href)
+		try await accepted()
+		try await model.delete(second, .this, now: now)
+		try await model.delete(try await day(2), .following, now: now)
+		try await accepted()
+		let left = try #require(try await store.item(href)?.current), other = try #require(try await store.item(split)?.current)
+		let span = DateInterval(start: now, duration: 30 * 86400)
+		#expect([left, other].map { CalendarEvent($0, device: tokyo)?.occurrences(in: span, href: "", list: "").count } == [2, 2])
+		for href in [href, split] { try await store.delete(href) }
+		try await accepted()
+	}
+
 	@Test func `サーバーの名前だけから、リストを見つけて同期する`() async throws {
 		let url = try #require(ProcessInfo.processInfo.environment["CALDAV_TEST_URL"])
 		let address = try ServerAddress(server: url, userName: "u")

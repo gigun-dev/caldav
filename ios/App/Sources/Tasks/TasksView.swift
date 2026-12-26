@@ -93,7 +93,7 @@ struct TasksView: View {
 		.onChange(of: list) { model.update(list) }
 		.onDisappear { model.focus(nil) }
 		.task { await model.run() }
-		.sheet(item: $conflicted) { ConflictView(row: $0, model: model) }
+		.sheet(item: $conflicted) { row in ConflictView(title: row.title) { await model.conflicts(for: row.href) } resolve: { model.resolve($0, useAlternative: $1) } }
 		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list) { model.save($0, for: row) } }
 		.alert(model.problem == .notSaved ? "保存できませんでした" : "この繰り返しは完了にできません", isPresented: $model.hasProblem) {} message: {
 			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回の日付を決められません。")

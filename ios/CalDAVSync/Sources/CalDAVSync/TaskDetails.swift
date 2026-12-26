@@ -164,14 +164,43 @@ public struct RepeatRule: Equatable, Sendable {
 		parts.first { $0.hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) }
 	}
 
+	/// 始まりの日を動かしたとき、元の日を指していた曜日や日付も動かす。動かさないと、始まりだけが規則から外れる。
+	/// いくつも選んだ規則(平日など)は、どれを動かすのか決められないので変えない。
+	func moved(from old: Date, to new: Date, in calendar: Calendar) -> RepeatRule {
+		let names = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+		func fields(_ date: Date) -> (weekday: String, day: Int, month: Int, isLast: Bool, inLastWeek: Bool) {
+			let c = calendar.dateComponents([.weekday, .day, .month], from: date), day = c.day ?? 1
+			let length = calendar.range(of: .day, in: .month, for: date)?.count ?? 31
+			return (names[(c.weekday ?? 1) - 1], day, c.month ?? 1, day == length, day > length - 7)
+		}
+		let (a, b) = (fields(old), fields(new))
+		guard a.weekday != b.weekday || a.day != b.day || a.month != b.month else { return self }
+		let parts = parts.map { part -> String in
+			switch part {
+			case "BYDAY=\(a.weekday)": return "BYDAY=\(b.weekday)"
+			case "BYDAY=\((a.day - 1) / 7 + 1)\(a.weekday)": return "BYDAY=\((b.day - 1) / 7 + 1)\(b.weekday)"
+			case "BYDAY=-1\(a.weekday)" where a.inLastWeek: return b.inLastWeek ? "BYDAY=-1\(b.weekday)" : "BYDAY=\((b.day - 1) / 7 + 1)\(b.weekday)"
+			case "BYMONTHDAY=\(a.day)": return "BYMONTHDAY=\(b.day)"
+			case "BYMONTHDAY=-1" where a.isLast: return b.isLast ? part : "BYMONTHDAY=\(b.day)"
+			case "BYMONTH=\(a.month)": return "BYMONTH=\(b.month)"
+			default: return part
+			}
+		}
+		return RepeatRule(parts: parts, end: end)
+	}
+
+	private init(parts: [String], end: End) { (self.parts, self.end) = (parts, end) }
+
 	var names: Set<String> { Set(parts.map { String($0.prefix { $0 != "=" }) }) }
 
 	/// 終わりは期日と同じ型で書く(RFC 5545 §3.3.10)。
-	func value(for due: Due, device: TimeZone) -> String {
+	func value(for due: Due, isFloating: Bool = false) -> String {
+		let calendar = Calendar.gregorian(due.timeZone)
 		let last: [String] = switch end {
 		case .never: []
 		case .count(let count): ["COUNT=\(count)"]
-		case .on(let date) where !due.hasTime: ["UNTIL=\(Calendar.gregorian(device).iCalendarDay(date))"]
+		case .on(let date) where !due.hasTime: ["UNTIL=\(calendar.iCalendarDay(date))"]
+		case .on(let date) where isFloating: ["UNTIL=" + calendar.iCalendarTime(date)]
 		case .on(let date): ["UNTIL=" + TaskDocument.utc(date)]
 		}
 		return (parts + last).joined(separator: ";")
@@ -185,7 +214,7 @@ extension TaskDocument {
 		let due = taskLines(["DUE"]).first.flatMap { Due($0, device: device) }
 		return TaskDetails(
 			title: title, notes: notes, priority: Priority(value: value("PRIORITY").flatMap { Int($0) } ?? 0), due: due,
-			rule: due == nil ? nil : value("RRULE").map { RepeatRule(value: $0, device: device) }, canEditSchedule: taskCount <= 1
+			rule: due == nil ? nil : value("RRULE").map { RepeatRule(value: $0, device: device) }, canEditSchedule: count <= 1
 		)
 	}
 
@@ -208,7 +237,7 @@ extension TaskDocument {
 		// 純正と同じく、開始と期日を同じ値にする。繰り返しの起点は開始なので、必ず一緒に動かす(docs/modeling/06)。
 		replace(["DTSTART", "DUE", "DURATION"], with: new.due.map { [$0.line("DTSTART"), $0.line("DUE")] } ?? [])
 		if let due = new.due, due.hasTime, !due.timeZone.isUTC { addTimeZone(due.timeZone, around: due.date) }
-		replace(["RRULE"], with: new.due.flatMap { due in new.rule.map { [Line("RRULE:" + $0.value(for: due, device: device))] } } ?? [])
+		replace(["RRULE"], with: new.due.flatMap { due in new.rule.map { [Line("RRULE:" + $0.value(for: due))] } } ?? [])
 		if new.due == nil || (new.rule == nil && old.rule != nil) { replace(["RDATE", "EXDATE"], with: []) }
 		if new.due != old.due {
 			if let before = old.due, let after = new.due { moveExceptions(from: before, to: after, device: device) }

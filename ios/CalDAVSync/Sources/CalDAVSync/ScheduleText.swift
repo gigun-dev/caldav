@@ -31,6 +31,21 @@ extension Due {
 	}
 }
 
+extension EventAlert {
+	public func text(isAllDay: Bool) -> String {
+		if isAllDay {
+			// 当日の 0 時から数えるので、前の日の 9 時は「15 時間前」と書かれている。
+			let days = Int((Double(seconds) / 86400).rounded(.down)), minutes = (seconds - days * 86400) / 60
+			let day = switch days { case 0: "予定の当日"; case -7: "1週間前"; case ..<0: "\(-days)日前"; default: "\(days)日後" }
+			return "\(day)(\(minutes / 60):\(padded(minutes % 60, 2)))"
+		}
+		if seconds == 0 { return "予定の時刻" }
+		let size = abs(seconds)
+		let parts = [(size / 86400, "日"), (size % 86400 / 3600, "時間"), (size % 3600 / 60, "分"), (size % 60, "秒")].filter { $0.0 > 0 }.map { "\($0.0)\($0.1)" }.joined()
+		return (size == 7 * 86400 ? "1週間" : parts) + (seconds < 0 ? "前" : "後")
+	}
+}
+
 extension RepeatRule {
 	public var text: String {
 		switch preset {

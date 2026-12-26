@@ -125,9 +125,9 @@ private extension TaskDocument {
 	@Test func `終了日は期日と同じ型で書き、その日の回を必ず含める`() {
 		let day = Due(day: observed, device: tokyo), time = Due(date: observed, hasTime: true, timeZone: tokyo)
 		let rule = RepeatRule(.biweekly, end: .through(observed, device: tokyo))
-		#expect(rule.value(for: day, device: tokyo) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225")
-		#expect(rule.value(for: time, device: tokyo) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225T145959Z")
-		#expect(self.rule("FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225T145959Z").value(for: day, device: tokyo) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225")
+		#expect(rule.value(for: day) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225")
+		#expect(rule.value(for: time) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225T145959Z")
+		#expect(self.rule("FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225T145959Z").value(for: day) == "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261225")
 	}
 
 	@Test func `期日を終了日より後ろへ動かすと、終了日も付いてくる`() {

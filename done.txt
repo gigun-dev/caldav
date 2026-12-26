@@ -43,3 +43,4 @@ x 2026-12-25 2026-12-24 クライアントで繰り返しタスクを完了し�
 x 2026-12-25 2026-12-24 カレンダーの日・週・月の表示と編集を解析し仕様書にする +ios-client @device see:docs/adr/0005-ios-client-syncs-over-caldav.md by:claude id:0072
 x 2026-12-26 2026-12-25 予定を同期して日の画面に出す(繰り返しの展開と重なりの並べ方まで) +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md by:claude id:0088
 x 2026-12-26 2026-12-25 月の画面(詳細の見せ方)を作る +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md dep:0088 by:claude id:0089
+x 2026-12-26 2026-12-25 予定を作る・直す・消す画面を作る(繰り返しはこの予定のみと今後の両方) +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md dep:0088 by:claude id:0090
