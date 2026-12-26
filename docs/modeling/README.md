@@ -25,6 +25,7 @@
 | iOS クライアントの繰り返しの完了 | [19-ios-client-recurring-completion.md](19-ios-client-recurring-completion.md) | 1 回分を完了したとき、次の回をどう決め、何を残し、どう取り消すか |
 | iOS クライアントのカレンダー | [20-ios-client-calendar.md](20-ios-client-calendar.md) | 予定を月と日でどう並べ、作成・移動・繰り返しの変更で何を送るか |
 | iOS クライアントの通知 | [21-ios-client-notifications.md](21-ios-client-notifications.md) | どの通知をいつ鳴らし、予約と許可をどう扱うか |
+| iOS クライアントのウィジェット | [22-ios-client-widgets.md](22-ios-client-widgets.md) | 純正のどのウィジェットを、どの順で作るか(案) |
 
 一次資料の RFC: 5545(iCalendar)/ 7986(拡張プロパティ)/ 4918(WebDAV)/
 4791(CalDAV)/ 6578(sync-collection)/ 6764(探索)/ 5397(current-user-principal)/
