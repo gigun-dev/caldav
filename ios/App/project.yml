@@ -31,6 +31,7 @@ targets:
         CFBundleVersion: "1"
         UILaunchScreen: {}
         UIBackgroundModes: [fetch]
+        NSLocationWhenInUseUsageDescription: 決めた場所に着いたときや離れたときに、リマインダーを知らせるために使います。
         BGTaskSchedulerPermittedIdentifiers: [dev.gigun.caldav-client.refresh]
         # パスワードを暗号化せずに送れる相手は、アプリの側でも自分自身だけに限っている。
         NSAppTransportSecurity:

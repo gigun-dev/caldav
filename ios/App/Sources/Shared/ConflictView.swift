@@ -41,6 +41,7 @@ private extension Conflict.Summary {
 		case .location: "他の端末での場所"
 		case .url: "他の端末での URL"
 		case .schedule: "他の端末での日時"
+		case .place: "他の端末での場所の通知"
 		case .deletion: "他の端末で削除"
 		case .wholeItem: "他の端末での内容"
 		}
@@ -49,6 +50,7 @@ private extension Conflict.Summary {
 	var detail: String {
 		switch self {
 		case .title(let text), .notes(let text), .location(let text), .url(let text): text.isEmpty ? "(空)" : text
+		case .place(let text): text.isEmpty ? "(なし)" : text
 		case .schedule: "日時、繰り返し、通知のどれかが違います"
 		case .deletion: "この項目は、他の端末で削除されていました"
 		case .wholeItem: "項目全体が、他の端末でも変わっていました"

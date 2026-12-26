@@ -20,6 +20,9 @@ struct NotificationSettingsView: View {
 						Button("設定で通知を許可") { if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) } }
 					} footer: { Text("端末の設定で、このアプリの通知がオフになっています。") }
 				}
+				if session.notifier.hasPlaces, let problem = session.notifier.location.problem {
+					Section { LocationSettingsButton() } footer: { Text(problem.message) }
+				}
 				Section {
 					Toggle("リマインダー", isOn: $tasks)
 					Toggle("カレンダー", isOn: $events)

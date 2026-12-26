@@ -1,6 +1,6 @@
 /// 競合を比べる単位。規則は docs/modeling/17「競合」、例は test/fixtures/client-sync/merge.json。
 public enum FieldGroup: String, CaseIterable, Sendable {
-	case title, notes, location, schedule, url, completion, priority, order
+	case title, notes, location, schedule, place, url, completion, priority, order
 
 	var names: Set<String> {
 		switch self {
@@ -9,8 +9,10 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 		// 地図の位置は場所の名前と対になる。片方だけ替えると、別の場所を指す。
 		case .location: ["LOCATION", "X-APPLE-STRUCTURED-LOCATION", "GEO"]
 		// 日時は組で扱う。片方の DTSTART ともう片方の DUE を混ぜると、開始が期日より後になりうる。
-		// 通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
+		// 時刻の通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
 		case .schedule: ["DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
+		// 場所の通知だけの組。
+		case .place: []
 		case .url: ["URL"]
 		case .completion: ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
 		case .priority: ["PRIORITY"]
@@ -21,7 +23,7 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 	/// 利用者が書いた中身か。負けた値を残すかどうかと、削除より優先するかどうかを決める。
 	var isContent: Bool {
 		switch self {
-		case .title, .notes, .location, .schedule, .url: true
+		case .title, .notes, .location, .schedule, .place, .url: true
 		case .completion, .priority, .order: false
 		}
 	}
@@ -67,7 +69,7 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 		let lines = l.taskLines(group.names)
 		result.replace(group.names, with: lines)
 		result.addTimeZones(from: l, usedBy: lines)
-		if group == .schedule { result.setAlarms(l.alarms) }
+		result.setAlarms(l.alarms(group), of: group)
 		changed = true
 		if group.isContent, !sameBytes(rv, bv) {
 			alternatives.append(.field(group: group.rawValue, lines: r.values(group)))
@@ -91,13 +93,25 @@ private func contentChanged(from base: String, to other: String) -> Bool {
 extension TaskDocument {
 	/// 採らなかった方として残す形。通知は 1 つを 1 要素にまとめる。
 	fileprivate func values(_ group: FieldGroup) -> [String] {
-		sorted(properties(group.names)) + (group == .schedule ? sorted(alarms.map { $0.map(\.logical).joined(separator: "\n") }) : [])
+		sorted(properties(group.names)) + sorted(alarms(group).map { $0.map(\.logical).joined(separator: "\n") })
 	}
 
 	/// 他の端末で通知を確認しただけ(`ACKNOWLEDGED`)では、日時を変えたことにしない。
 	fileprivate func compared(_ group: FieldGroup) -> [String] {
-		guard group == .schedule else { return values(group) }
-		return sorted(properties(group.names)) + sorted(alarms.map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
+		sorted(properties(group.names)) + sorted(alarms(group).map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
+	}
+
+	fileprivate func alarms(_ group: FieldGroup) -> [[Line]] {
+		switch group {
+		case .schedule: alarms.filter { !$0.isPlaceAlarm }
+		case .place: alarms.filter(\.isPlaceAlarm)
+		default: []
+		}
+	}
+
+	fileprivate mutating func setAlarms(_ new: [[Line]], of group: FieldGroup) {
+		guard group == .schedule || group == .place else { return }
+		setAlarms(alarms(group == .schedule ? .place : .schedule) + new)
 	}
 
 	private func sorted(_ values: [String]) -> [String] { values.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
@@ -106,7 +120,9 @@ extension TaskDocument {
 	mutating func restore(_ group: FieldGroup, _ values: [String], zonesFrom other: TaskDocument?) {
 		let lines = values.filter { !$0.contains("\n") }.map { Line($0) }
 		replace(group.names, with: lines)
-		if group == .schedule { setAlarms(values.filter { $0.contains("\n") }.map { $0.components(separatedBy: "\n").map { Line($0) } }) }
+		// 前の版は、場所の通知も日時の組に残していた。
+		let alarms = values.filter { $0.contains("\n") }.map { $0.components(separatedBy: "\n").map { Line($0) } }
+		setAlarms(alarms.filter { $0.isPlaceAlarm == (group == .place) }, of: group)
 		if let other { addTimeZones(from: other, usedBy: lines) }
 		// 残した後にサーバーの内容が変わり、時間帯の定義がなくなっていることがある。
 		for line in lines {

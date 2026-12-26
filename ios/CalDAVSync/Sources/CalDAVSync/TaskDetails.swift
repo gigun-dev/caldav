@@ -16,6 +16,8 @@ public struct TaskDetails: Equatable, Sendable {
 		}
 	}
 	public var rule: RepeatRule? { didSet { keepEndAfterDue() } }
+	/// 日時とは別に鳴る。両方を付けてもよい。
+	public var place: PlaceAlert?
 	/// 回ごとに別の内容を持つ繰り返しは、日時を変えるとその回との対応が崩れるので変えない。
 	public let canEditSchedule: Bool
 
@@ -231,7 +233,7 @@ extension TaskDocument {
 		let due = taskLines(["DUE"]).first.flatMap { Due($0, device: device) }
 		return TaskDetails(
 			title: title, notes: notes, priority: Priority(value: value("PRIORITY").flatMap { Int($0) } ?? 0), due: due,
-			rule: due == nil ? nil : value("RRULE").map { RepeatRule(value: $0, device: device) }, canEditSchedule: count <= 1
+			rule: due == nil ? nil : value("RRULE").map { RepeatRule(value: $0, device: device) }, place: placeAlert, canEditSchedule: count <= 1
 		)
 	}
 
@@ -246,6 +248,10 @@ extension TaskDocument {
 		}
 		if old.canEditSchedule, new.due != old.due || new.rule != old.rule {
 			setSchedule(new, from: old, device: device)
+			touch(now)
+		}
+		if new.place != old.place {
+			setPlaceAlert(new.place)
 			touch(now)
 		}
 	}
@@ -292,7 +298,7 @@ extension TaskDocument {
 		var alarms = alarms
 		// 同じ通知が重なっていることがあるので、すべて動かす(docs/modeling/06)。
 		let atDue = alarms.indices.filter { i in
-			alarms[i].contains { $0.name == "TRIGGER" && $0.value == trigger(old) } && !alarms[i].contains { $0.name == "X-APPLE-PROXIMITY" }
+			alarms[i].contains { $0.name == "TRIGGER" && $0.value == trigger(old) } && !alarms[i].isPlaceAlarm
 		}
 		if let time = trigger(new) {
 			let line = Line("TRIGGER;VALUE=DATE-TIME:\(time)")
@@ -308,7 +314,7 @@ extension TaskDocument {
 			for i in atDue.reversed() { alarms.remove(at: i) }
 		}
 		// 期日からの長さで決まる通知は、期日がないと時刻を決められない(RFC 5545 §3.8.6.3)。
-		if new == nil { alarms.removeAll { $0.contains { $0.name == "TRIGGER" && $0.value.contains("P") } } }
+		if new == nil { alarms.removeAll { !$0.isPlaceAlarm && $0.contains { $0.name == "TRIGGER" && $0.value.contains("P") } } }
 		setAlarms(alarms)
 	}
 }

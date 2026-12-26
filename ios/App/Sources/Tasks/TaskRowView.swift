@@ -40,6 +40,7 @@ struct TaskRowView: View {
 						.foregroundStyle(.secondary)
 				}
 				if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
+				if let place = row.place { PlaceTag(alert: place) }
 				if let refusal = row.refusal {
 					Label(refusal.isDeletion ? "サーバーが削除を受け付けませんでした(\(refusal.status))" : "サーバーが受け付けませんでした(\(refusal.status))。内容はこの端末にあります", systemImage: "exclamationmark.triangle")
 						.font(.caption).foregroundStyle(.orange)
@@ -76,6 +77,24 @@ private struct DueText: View {
 			.font(.subheadline)
 			.foregroundStyle(!isCompleted && due.isOverdue(now: context.date) ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
 		}
+	}
+}
+
+/// 場所の通知の札。
+private struct PlaceTag: View {
+	let alert: PlaceAlert
+
+	var body: some View {
+		HStack(spacing: 6) {
+			Image(systemName: alert.place == nil ? "car.circle.fill" : "mappin.circle.fill")
+				.foregroundStyle(.white, alert.place == nil ? .blue : .red).imageScale(.large).accessibilityHidden(true)
+			if let place = alert.place { Text("\(Text("\(alert.label):").bold()) \(place.title)") } else { Text(alert.label).bold() }
+		}
+		.font(.caption)
+		.lineLimit(1)
+		.padding(.vertical, 5).padding(.leading, 6).padding(.trailing, 10)
+		.background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 8))
+		.padding(.top, 2)
 	}
 }
 

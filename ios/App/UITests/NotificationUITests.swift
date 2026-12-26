@@ -97,6 +97,27 @@ final class NotificationUITests: XCTestCase {
 		XCTAssert(app.buttons["予定を削除"].firstMatch.waitForExistence(timeout: 5))
 	}
 
+	/// 着いたときに鳴ることは、実機で確かめる。シミュレーターの iOS 27.3 は、純正の場所の通知も鳴らさない(docs/modeling/21)。
+	func test位置情報を断ると場所の通知が鳴らないことを知らせる() async throws {
+		try await start()
+		try await server.addTaskAtStation("Arrive")
+		app.resetAuthorizationStatus(for: .location)
+		let deny = "許可しない"
+		// ほかの操作の途中で出ても、同じ答えにする。
+		let monitor = addUIInterruptionMonitor(withDescription: "位置情報") { alert in
+			guard alert.buttons["アプリの使用中は許可"].exists else { return false }
+			alert.buttons[deny].firstMatch.tap()
+			return true
+		}
+		defer { removeUIInterruptionMonitor(monitor) }
+		open()
+		if springboard.buttons["アプリの使用中は許可"].firstMatch.waitForExistence(timeout: 5) { springboard.buttons[deny].firstMatch.tap() }
+		app.show(.reminders)
+		app.buttons["さらに表示"].firstMatch.tap()
+		app.buttons["通知"].firstMatch.tap()
+		XCTAssert(app.buttons["設定で位置情報を許可"].firstMatch.waitForExistence(timeout: 5))
+	}
+
 	func test設定でリマインダーを切ると鳴らない() async throws {
 		try await start()
 		try await server.addTask("Silent", dueIn: 45)

@@ -17,7 +17,7 @@ private func plan(tasks: [String] = [], events: [String] = [], options: AlertOpt
 	}
 	return try await AlertPlanner(store: store).plan(now: now, options: options, device: tokyo, limit: limit)
 }
-private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.map(\.date) }
+private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date) }
 
 @Suite struct AlertPlanTests {
 	private let timed = ["SUMMARY:A", "DTSTART;TZID=Asia/Tokyo:20261228T170000", "DUE;TZID=Asia/Tokyo:20261228T170000"]
@@ -42,7 +42,7 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.map(\.date) }
 		#expect(try await dates(plan(tasks: [text], now: at("20261228T093000"))).isEmpty)
 	}
 
-	@Test func `終わったもの、過ぎたもの、止めたもの、場所の通知は鳴らさない`() async throws {
+	@Test func `終わったもの、過ぎたもの、止めたもの、位置の分からない場所の通知は鳴らさない`() async throws {
 		let trigger = "TRIGGER;VALUE=DATE-TIME:20261228T080000Z"
 		let silent = [
 			ics("done", timed + ["STATUS:COMPLETED"] + alarm(trigger)),
@@ -56,6 +56,34 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.map(\.date) }
 		let found = try await plan(tasks: silent)
 		#expect(found.alerts.isEmpty)
 		#expect(Set(found.openTasks.keys) == Set(["past", "stopped", "place", "none", "mail"].map { list + $0 + ".ics" }))
+	}
+
+	private func place(_ event: String, _ latitude: Double = 35.5) -> [String] {
+		alarm("TRIGGER;VALUE=DATE-TIME:19760401T005545Z", "X-APPLE-PROXIMITY:\(event)", "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-APPLE-RADIUS=150;X-TITLE=駅:geo:\(latitude),139.5")
+	}
+
+	@Test func `場所の通知は、着いたときか離れたときに、期日の通知とは別に鳴る`() async throws {
+		let station = Place(title: "駅", latitude: 35.5, longitude: 139.5, radius: 150)
+		let found = try await plan(tasks: [ics("a", timed + ["DESCRIPTION:memo"] + alarm("TRIGGER:PT0S") + place("ARRIVE")), ics("b", ["SUMMARY:B"] + place("DEPART"))])
+		#expect(Set(found.alerts.map(\.trigger)) == [.arrive(station), .leave(station), .time(at("20261228T170000"))])
+		#expect(Set(found.alerts.map(\.body)) == ["到着時: 駅\nmemo", "出発時: 駅", "memo"])
+		#expect(try await plan(tasks: [ics("a", place("ARRIVE"))], options: .init(tasks: false)).alerts.isEmpty)
+		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("b", place("CONNECT"))]).alerts.isEmpty)
+	}
+
+	@Test func `見張れる場所の数を超えたら期日の近いものを選び、時刻の通知の数を減らす`() async throws {
+		let daily = event("d", ["DTSTART;TZID=Asia/Tokyo:20260101T100000", "RRULE:FREQ=DAILY"], alarm("TRIGGER:PT0S"))
+		let undated = (0..<20).map { ics("u\($0)", ["SUMMARY:U"] + place("ARRIVE", Double($0))) }
+		let found = try await plan(tasks: undated + [ics("soon", timed + place("ARRIVE"))], events: [daily])
+		#expect(found.alerts.count == 64 && dates(found).count == 44)
+		#expect(found.alerts.contains { $0.href == list + "soon.ics" })
+	}
+
+	@Test func `場所や範囲を変えると、予約を入れ替える`() async throws {
+		func id(_ lines: [String]) async throws -> String? { try await plan(tasks: [ics("a", lines)]).alerts.first?.id }
+		let first = try await id(place("ARRIVE"))
+		#expect(try await id(place("ARRIVE")) == first)
+		for other in [place("DEPART"), place("ARRIVE", 36), place("ARRIVE").map { $0.replacing("=150", with: "=200") }] { #expect(try await id(other) != first) }
 	}
 
 	@Test func `設定で、リマインダーとカレンダーを別々に止められる`() async throws {
