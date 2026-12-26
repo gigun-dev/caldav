@@ -88,6 +88,9 @@ public struct Due: Equatable, Sendable {
 		self.init(date: date, hasTime: value.count > 8, timeZone: zone)
 	}
 
+	/// 日付だけなら、その日付。
+	var day: String? { hasTime ? nil : Calendar.gregorian(timeZone).iCalendarDay(date) }
+
 	func line(_ name: String) -> TaskDocument.Line {
 		let calendar = Calendar.gregorian(timeZone)
 		if !hasTime { return .init("\(name);VALUE=DATE:\(calendar.iCalendarDay(date))") }

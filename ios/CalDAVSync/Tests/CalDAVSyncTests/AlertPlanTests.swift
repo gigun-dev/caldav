@@ -140,6 +140,43 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.map(\.date) }
 		#expect(try await due() == "20261229T170000")
 	}
 
+	@Test(arguments: ["DUE", "DTSTART"]) func `日付だけの通知は、時間帯が変わっても同じ回を指す`(name: String) async throws {
+		let kind = name == "DUE" ? list : calendar, text = name == "DUE" ? ics("a", "DUE;VALUE=DATE:20261229") : event("a", ["DTSTART;VALUE=DATE:20261229"], alarm("TRIGGER:PT9H"))
+		let found = try #require(try await plan(tasks: name == "DUE" ? [text] : [], events: name == "DUE" ? [] : [text]).alerts.first)
+		let newYork = TimeZone(identifier: "America/New_York")!, target = try #require(AlertTarget(found.info, device: newYork))
+		#expect(target.start == at("20261229", newYork) && target.href == kind + "a.ics" && target.list == kind && AlertTarget(found.info, device: tokyo)?.start == found.start)
+		let store = try TaskStore(path: ":memory:")
+		try await store.replaceLists([TaskList(href: kind, name: "T", holdsEvents: true)])
+		try await store.restore(target.href, text: text, in: kind)
+		if name == "DUE" {
+			try await store.complete(target.href, due: target.start, now: at("20261229T120000"), device: newYork)
+			#expect(TaskDocument(try #require(try await store.item(target.href)?.current)).isCompleted)
+		} else {
+			let model = await CalendarModel(store: store, hidden: [], device: newYork)
+			#expect(await model.open(target.href, startingAt: try #require(target.start)) != nil)
+		}
+	}
+
+	@Test func `時刻のある通知は、時間帯が変わっても同じ瞬間を指す`() async throws {
+		let found = try #require(try await plan(tasks: [ics("a", timed + alarm("TRIGGER:PT0S"))]).alerts.first)
+		#expect(AlertTarget(found.info, device: .gmt)?.start == at("20261228T170000"))
+	}
+
+	@Test func `書けないリストのリマインダーは、鳴らすが、通知から完了にしない`() async throws {
+		let store = try TaskStore(path: ":memory:"), href = list + "a.ics", text = ics("a", timed + ["RRULE:FREQ=DAILY"] + alarm("TRIGGER:PT0S"))
+		try await store.replaceLists([TaskList(href: list, name: "T")])
+		try await store.restore(href, text: text, in: list)
+		let planner = AlertPlanner(store: store), now = at("20261228T080000")
+		let before = try #require(try await planner.plan(now: now, device: tokyo).alerts.first)
+		#expect(before.canComplete)
+		try await store.replaceLists([TaskList(href: list, name: "T", isWritable: false)])
+		let after = try #require(try await planner.plan(now: now, device: tokyo).alerts.first)
+		// 予約済みのものも入れ替わるように、識別子も変わる。
+		#expect(!after.canComplete && after.id != before.id)
+		try await store.complete(href, due: after.start, now: at("20261228T171000"), device: tokyo)
+		#expect(try await store.item(href)?.current == text)
+	}
+
 	@Test func `取りやめたリマインダーは、通知から完了にしない`() async throws {
 		let store = try TaskStore(path: ":memory:"), href = list + "a.ics"
 		try await store.replaceLists([TaskList(href: list, name: "T")])
