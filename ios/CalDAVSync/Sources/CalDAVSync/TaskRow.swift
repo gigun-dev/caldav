@@ -46,7 +46,7 @@ extension Conflict {
 			case .location: .location(Self.text(lines.filter { TaskDocument.Line($0).name == "LOCATION" }))
 			case .url: .url(lines.first.map { TaskDocument.Line($0).value } ?? "")
 			case .schedule: .schedule
-			case .place: .place(lines.lazy.compactMap { [TaskDocument.Line].placeAlert(in: $0) }.first?.text ?? "")
+			case .place: .place(lines.lazy.compactMap { [TaskDocument.Line].placeAlert(in: $0) }.first?.text ?? (lines.isEmpty ? "" : "このアプリでは表示できない場所の通知"))
 			default: .wholeItem
 			}
 		}

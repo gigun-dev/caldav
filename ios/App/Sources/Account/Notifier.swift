@@ -53,7 +53,7 @@ final class Notifier: NSObject {
 		if planner !== retired { self.planner = planner }
 		let task = Task {
 			await previous?.value
-			guard let plan = try? await planner.plan(now: .now, options: Self.options), planner !== retired else { return }
+			guard let plan = try? await planner.plan(now: .now, options: Self.options, placeLimit: location.canMonitor ? 20 : 0), planner !== retired else { return }
 			await schedule(plan, mayAsk: mayAsk)
 		}
 		last = task
@@ -78,20 +78,18 @@ final class Notifier: NSObject {
 	private func schedule(_ plan: AlertPlan, mayAsk: Bool) async {
 		let center = UNUserNotificationCenter.current()
 		// 鳴らすものができてから尋ねる。始めに尋ねると、何のためか分からない。
-		if mayAsk, !plan.alerts.isEmpty, await center.notificationSettings().authorizationStatus == .notDetermined {
+		if mayAsk, !plan.alerts.isEmpty || plan.hasPlaces, await center.notificationSettings().authorizationStatus == .notDetermined {
 			_ = try? await center.requestAuthorization(options: [.alert, .sound])
 		}
 		isDenied = await center.notificationSettings().authorizationStatus == .denied
-		hasPlaces = plan.alerts.contains { $0.date == nil }
+		hasPlaces = plan.hasPlaces
 		// 答えを待たない。閉じている間は尋ねる表示が出ず、待つと後の予約がすべて止まる。答えが出たら、もう一度ここへ来る。
 		if mayAsk, hasPlaces { location.ask() }
-		// 許可がないうちに予約すると、後で許可しても鳴らない。
-		let alerts = plan.alerts.filter { $0.date != nil || location.canMonitor }
 
-		let wanted = Dictionary(alerts.map { ($0.id, $0) }) { first, _ in first }
+		let wanted = Dictionary(plan.alerts.map { ($0.id, $0) }) { first, _ in first }
 		let pending = Set(await center.pendingNotificationRequests().map(\.identifier))
 		center.removePendingNotificationRequests(withIdentifiers: pending.subtracting(wanted.keys).sorted())
-		for alert in alerts where !pending.contains(alert.id) { try? await center.add(alert.request(category: alert.canComplete ? Self.category : "")) }
+		for alert in plan.alerts where !pending.contains(alert.id) { try? await center.add(alert.request(category: alert.canComplete ? Self.category : "")) }
 
 		// 済ませたか、期日を変えたリマインダーの通知を、通知センターに残さない。
 		let stale = await center.deliveredNotifications().map(\.request).filter { request in

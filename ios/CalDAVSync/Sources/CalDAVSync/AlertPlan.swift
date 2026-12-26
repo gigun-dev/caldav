@@ -55,6 +55,8 @@ public struct AlertTarget: Equatable, Sendable {
 public struct AlertPlan: Sendable {
 	/// 場所で鳴るもの、時刻の早い順。
 	public var alerts: [PlannedAlert] = []
+	/// 場所で鳴らしたいものがある。`plan` で場所を除いたときも分かる。
+	public var hasPlaces = false
 	/// まだ終わっていないリマインダーと、その期日。これにない通知は、出した後でも片付けてよい。
 	public var openTasks: [String: Date?] = [:]
 }
@@ -112,7 +114,7 @@ struct Alarm: Sendable {
 
 /// リマインダー 1 件の通知。
 private struct TaskAlerts {
-	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], place: PlaceAlert?
+	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], places: Set<PlaceAlert>
 
 	/// 終わったものは nil。
 	init?(_ document: TaskDocument, device: TimeZone) {
@@ -126,7 +128,7 @@ private struct TaskAlerts {
 			end = Calendar.gregorian(start.timeZone).date(byAdding: .day, value: length.days, to: start.date)?.addingTimeInterval(Double(length.seconds))
 		} else { end = self.due?.date }
 		alarms = document.alarms.compactMap { Alarm($0, device: device) }
-		place = document.placeAlert
+		places = Set(document.placeAlerts)
 	}
 
 	func alerts(href: String, list: String, canComplete: Bool, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
@@ -140,11 +142,13 @@ private struct TaskAlerts {
 			PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, start: due?.date, day: due?.day, canComplete: canComplete)
 		}
 		let timed = dates.map { date in alert(.time(date), due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }) }
-		return switch place {
-		case .arrive(let spot): timed + [alert(.arrive(spot), place?.text)]
-		case .leave(let spot): timed + [alert(.leave(spot), place?.text)]
-		// 車とのつながりを知る方法は、純正のアプリにしかない。
-		case .enterCar, .leaveCar, nil: timed
+		return timed + places.compactMap { place in
+			switch place {
+			case .arrive(let spot): alert(.arrive(spot), place.text)
+			case .leave(let spot): alert(.leave(spot), place.text)
+			// 車とのつながりを知る方法は、純正のアプリにしかない。
+			case .enterCar, .leaveCar: nil
+			}
 		}
 	}
 }
@@ -162,6 +166,7 @@ public actor AlertPlanner {
 	}
 
 	/// `limit` は、iOS が 1 つのアプリに許す予約の数。`placeLimit` は、そのうち見張ってもらえる場所の数。
+	/// 位置情報の許可がなければ `placeLimit` を 0 にする。鳴らないものに枠を使うと、時刻の通知が減る。
 	public func plan(now: Date, options: AlertOptions = .init(), device: TimeZone = .current, limit: Int = 64, placeLimit: Int = 20) async throws -> AlertPlan {
 		var plan = AlertPlan()
 		let tasks = try await tasks(device: device)
@@ -183,6 +188,7 @@ public actor AlertPlanner {
 		}
 		// 同じ時刻の通知が 2 つ付いていても、鳴らすのは 1 度。
 		let sorted = Set(plan.alerts).sorted { ($0.date ?? .distantPast, $0.id) < ($1.date ?? .distantPast, $1.id) }
+		plan.hasPlaces = sorted.contains { $0.date == nil }
 		// 場所の分も予約の数に入る。多ければ、期日の近いものを選ぶ。
 		let places = sorted.filter { $0.date == nil }.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) }.prefix(min(limit, placeLimit))
 		plan.alerts = Array(places) + sorted.filter { $0.date != nil }.prefix(limit - places.count)

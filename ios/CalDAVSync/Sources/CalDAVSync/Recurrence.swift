@@ -63,7 +63,7 @@ extension TaskDocument {
 	mutating func shiftAlarms(by seconds: TimeInterval) {
 		setAlarms(alarms.map { alarm in
 			// 場所の通知と「通知なし」の印の日時は飾りで、純正も動かさない(docs/modeling/06)。
-			guard !alarm.contains(where: { $0.name == "X-APPLE-PROXIMITY" || $0.logical.uppercased() == "ACTION:NONE" }) else { return alarm }
+			guard !alarm.isPlaceAlarm, !alarm.contains(where: { $0.logical.uppercased() == "ACTION:NONE" }) else { return alarm }
 			return alarm.filter { $0.name != "ACKNOWLEDGED" }.map { line in
 				guard line.name == "TRIGGER", let date = Calendar.gregorian(.gmt).date(iCalendar: line.value) else { return line }
 				return line.replacingValue(Self.utc(date.addingTimeInterval(seconds)))

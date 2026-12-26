@@ -61,6 +61,14 @@ private extension TaskDocument {
 		#expect(document.line("X-APPLE-STRUCTURED-LOCATION") == nil)
 	}
 
+	@Test func `重なった同じ通知はまとめて替え、別の場所の通知は残す`() {
+		let other = apple.map { $0.replacing("ARRIVE", with: "DEPART").replacing("35.6", with: "36.6") }
+		let document = TaskDocument(ics("a", ["SUMMARY:A"] + apple + apple + other))
+		#expect(document.placed(nil).alarms.map { $0.map(\.logical) } == [other])
+		let changed = document.placed(.leave(garden))
+		#expect(changed.details().place == .leave(garden) && changed.alarms.count == 2)
+	}
+
 	// MARK: 競合
 
 	private let due = ["DUE;TZID=Asia/Tokyo:20261225T170000"]
@@ -88,5 +96,8 @@ private extension TaskDocument {
 		var document = TaskDocument(ics("a", ["SUMMARY:A"] + apple))
 		document.restore(.schedule, due + [timer, apple].map { $0.joined(separator: "\n") }, zonesFrom: nil)
 		#expect(document.alarms.count == 2 && document.details().place == .arrive(garden))
+		var removed = TaskDocument(ics("a", "SUMMARY:A"))
+		removed.restore(.schedule, due + [timer, apple].map { $0.joined(separator: "\n") }, zonesFrom: nil)
+		#expect(removed.details().place == .arrive(garden))
 	}
 }
