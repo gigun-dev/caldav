@@ -1,9 +1,10 @@
 # iOS クライアント
 
-自作の iOS クライアント。設計は [docs/modeling/17](../docs/modeling/17-ios-client-sync.md)、画面の仕様は [16](../docs/modeling/16-ios-client-reminder-list.md)(リマインダー)、[20](../docs/modeling/20-ios-client-calendar.md)(カレンダー)と [21](../docs/modeling/21-ios-client-notifications.md)(通知)。
+自作の iOS クライアント。設計は [docs/modeling/17](../docs/modeling/17-ios-client-sync.md)、画面の仕様は [16](../docs/modeling/16-ios-client-reminder-list.md)(リマインダー)、[20](../docs/modeling/20-ios-client-calendar.md)(カレンダー)、[21](../docs/modeling/21-ios-client-notifications.md)(通知)と [22](../docs/modeling/22-ios-client-widgets.md)(ウィジェット)。
 
 - `CalDAVSync/`: アカウントの追加、端末の保存先、送受信、競合の処理、再送。画面を持たない Swift パッケージ
 - `App/`: 画面。プロジェクトは `App/project.yml` から XcodeGen で作り、`.xcodeproj` は入れない
+  - `Widgets/` はウィジェットの拡張、`WidgetShared/` はアプリと拡張の両方に入れるもの
 
 画面の状態(編集、完了、取り消し)は `CalDAVSync` の `ListModel`(リマインダー)と `CalendarModel`(カレンダー)に、予定の書き換えは `EventEditing.swift` に置き、Simulator なしで試せるようにしている。`App/` は表示と、入力欄の位置の受け渡しだけを受け持つ。
 

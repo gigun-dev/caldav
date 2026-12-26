@@ -1,6 +1,8 @@
 import CalDAVSync
 import Foundation
 import Observation
+import UIKit
+import WidgetKit
 
 /// アプリに登録したアカウント。今は 1 つだけ。
 @Observable
@@ -22,8 +24,25 @@ final class Session {
 			self?.open()
 			guard let self, case .ready(let account) = state else { return }
 			try? await account.store.complete(target.href, due: target.start, now: .now)
+			await account.updateWidgets()
 			await notifier.refresh(account.planner, mayAsk: false)
 			await account.sync()
+		}
+	}
+
+	/// ウィジェットの丸が押されたとき。ウィジェットは、この処理が終わるまで描き直されない。通信は終わった後に続ける。
+	func complete(_ href: String, occurrence: String?) async {
+		open()
+		guard case .ready(let account) = state else { return }
+		try? await account.store.complete(href, occurrence: occurrence, now: .now)
+		await account.updateWidgets()
+		var work = UIBackgroundTaskIdentifier.invalid
+		// 時間切れで終えないと、iOS がアプリを終わらせる。送れなかった分は、次の同期で送る。
+		work = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(work) }
+		Task {
+			await notifier.refresh(account.planner, mayAsk: false)
+			await account.sync()
+			UIApplication.shared.endBackgroundTask(work)
 		}
 	}
 
@@ -42,6 +61,7 @@ final class Session {
 		let synced = AsyncStream<Void> { done in Task { await account.sync(); done.finish() } }
 		for await _ in synced {}
 		guard !Task.isCancelled else { return }
+		await account.updateWidgets()
 		await notifier.refresh(account.planner, mayAsk: false)
 	}
 
@@ -76,6 +96,8 @@ final class Session {
 		state = .loading
 		await account.stop()
 		await notifier.clear(account.planner)
+		await account.store.removeWidgetContent()
+		WidgetCenter.shared.reloadAllTimelines()
 		try? PasswordStore(address: account.settings.address).delete()
 		try? FileManager.default.removeItem(at: folder)
 		state = .signedOut

@@ -50,6 +50,9 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 public struct AlertTarget: Equatable, Sendable {
 	public let kind: PlannedAlert.Kind, href: String, list: String, start: Date?
 
+	/// リストだけを開くとき。
+	public init(list: String) { (kind, href, self.list, start) = (.task, "", list, nil) }
+
 	public init?(_ info: [AnyHashable: Any], device: TimeZone = .current) {
 		guard let kind = (info["kind"] as? String).flatMap(PlannedAlert.Kind.init), let href = info["href"] as? String, let list = info["list"] as? String else { return nil }
 		(self.kind, self.href, self.list) = (kind, href, list)

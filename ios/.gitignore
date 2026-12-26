@@ -6,3 +6,5 @@ xcuserdata/
 App/Info.plist
 Local.xcconfig
 App/CalDAVClient.entitlements
+App/Widgets-Info.plist
+App/Widgets.entitlements

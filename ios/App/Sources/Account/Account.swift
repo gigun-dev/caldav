@@ -1,6 +1,7 @@
 import CalDAVSync
 import Foundation
 import Observation
+import WidgetKit
 
 /// 登録済みのアカウントの保存先と同期。
 @Observable
@@ -22,7 +23,7 @@ final class Account {
 
 	init(settings: Settings, folder: URL) throws {
 		self.settings = settings
-		store = try TaskStore(path: folder.appending(path: "tasks.sqlite").path(percentEncoded: false))
+		store = try TaskStore(path: folder.appending(path: "tasks.sqlite").path(percentEncoded: false), widgetFile: WidgetLink.file)
 		planner = AlertPlanner(store: store)
 		let passwords = PasswordStore(address: settings.address)
 		let transport = settings.address.transport {
@@ -44,6 +45,17 @@ final class Account {
 		let changes = await store.changes()
 		await notifier.refresh(planner)
 		for await _ in changes { await notifier.refresh(planner) }
+	}
+
+	/// 保存先が変わるたびに、ウィジェットを描き直す。
+	func keepWidgets() async {
+		let changes = await store.changes()
+		await updateWidgets()
+		for await _ in changes { await updateWidgets() }
+	}
+
+	func updateWidgets() async {
+		if (try? await store.writeWidgetContent()) == true { WidgetCenter.shared.reloadAllTimelines() }
 	}
 
 	private func reload() async {

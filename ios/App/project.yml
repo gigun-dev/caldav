@@ -20,9 +20,10 @@ targets:
   CalDAVClient:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, WidgetShared]
     dependencies:
       - package: CalDAVSync
+      - target: CalDAVClientWidgets
     info:
       path: Info.plist
       properties:
@@ -40,11 +41,33 @@ targets:
       path: CalDAVClient.entitlements
       properties:
         com.apple.developer.usernotifications.time-sensitive: true
+        com.apple.security.application-groups: [group.dev.gigun.caldav-client]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.gigun.caldav-client
     scheme:
       testTargets: [CalDAVClientUITests]
+  CalDAVClientWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, WidgetShared]
+    dependencies:
+      - package: CalDAVSync
+    info:
+      path: Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: CalDAV タスク
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.gigun.caldav-client]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.gigun.caldav-client.widgets
   # 本物のサーバーのアプリ(test/support/in-memory-server.ts)につないで、画面を操作する。
   CalDAVClientUITests:
     type: bundle.ui-testing
