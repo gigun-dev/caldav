@@ -29,7 +29,7 @@ struct EventFields: View {
 		}
 		if draft.canChangeSeries {
 			Section {
-				RepeatFields(rule: $draft.details.rule, original: draft.original.rule, start: draft.details.start.date,
+				RepeatFields(rule: $draft.details.rule, original: draft.original.rule, start: draft.details.start.date, ruleZone: draft.details.start.timeZone,
 					presets: [.daily, .weekly, .biweekly, .monthly, .yearly], isReminder: false)
 			}
 		}

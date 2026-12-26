@@ -51,3 +51,4 @@ x 2026-12-26 2026-12-25 サーバーのチャットからの繰り返しの完�
 x 2026-12-26 2026-12-25 リマインダーと予定の通知を自作アプリで鳴らし、設定で切り替える(純正との併用は考えない) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0084
 x 2026-12-27 2026-12-26 繰り返しの完了で 2 つ目の保存が失敗しても、やり直せるようにする(今は控えの保存が Resource already exists で断られ、次の回へ進めない) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0094
 x 2026-12-27 2026-12-25 詳細画面にカスタムの繰り返し・時間帯の選択・リストの移動を足す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0085
+x 2026-12-27 2026-12-27 予定の編集画面でカスタムの繰り返しを選べるようにする +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md by:claude id:0097

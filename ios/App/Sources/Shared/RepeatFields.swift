@@ -9,8 +9,10 @@ struct RepeatFields: View {
 	let start: Date
 	/// 期日の時間帯。終了日は、この時間帯の日付で選ぶ。
 	var timeZone = TimeZone.current
+	/// 予定を決めた時間帯。規則の曜日や日にちは、この時間帯で数える。
+	var ruleZone: TimeZone?
 	let presets: [RepeatRule.Preset]
-	/// リマインダーの詳細か。アイコンを付け、カスタムの規則も編集できる。予定では、元の規則を選び直せるだけ。
+	/// リマインダーの詳細か。純正は、行の見た目とカスタムの決め方が予定と違う。
 	let isReminder: Bool
 	/// 「毎日」などと同じ形でも、カスタムを選んだら、その下に編集の行を出す。
 	@State private var isCustomChosen = false
@@ -31,27 +33,32 @@ struct RepeatFields: View {
 			Text("しない").tag(Repeat.never)
 			Divider()
 			ForEach(presets, id: \.self) { Text(RepeatRule($0).menuName).tag(Repeat.preset($0)) }
-			if isReminder || choice(original) == .custom { Divider(); Text("カスタム").tag(Repeat.custom) }
+			Divider()
+			Text("カスタム").tag(Repeat.custom)
 		} label: { label("繰り返し", "repeat") }
+		.sheet(isPresented: $isEditing) {
+			RepeatEditor(rule: edited, start: .init(start, timeZone: ruleZone ?? timeZone), isReminder: isReminder) {
+				isCustomChosen = true
+				// 変えずに ✓ を押しただけなら書かない。予定の終わりは、開始日を戻せば元の日に戻る。
+				if rule != $0 { rule = $0 }
+			}
+		}
 		if let rule {
 			if current == .custom {
-				if isReminder {
-					Button {
-						// 編集の途中で「毎週」などと同じ形になっても、この行と、開いているシートを残す。
-						isCustomChosen = true
-						isEditing = true
-					} label: {
-						HStack {
-							Text(rule.text)
-							Spacer()
-							Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-						}
-						.foregroundStyle(.secondary).contentShape(.rect)
+				Button {
+					// 編集の途中で「毎週」などと同じ形になっても、この行を残す。
+					isCustomChosen = true
+					isEditing = true
+				} label: {
+					HStack {
+						Text(isReminder ? rule.text : "繰り返し: " + rule.text).font(isReminder ? .body : .footnote)
+						Spacer()
+						Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
 					}
-					.buttonStyle(.plain)
-					.accessibilityHint("カスタムの繰り返しを編集")
-					.sheet(isPresented: $isEditing) { RepeatEditor(rule: $rule, start: .init(start, timeZone: timeZone)) }
-				} else if rule.text != "カスタム" { Text(rule.text).foregroundStyle(.secondary) }
+					.foregroundStyle(.secondary).contentShape(.rect)
+				}
+				.buttonStyle(.plain)
+				.accessibilityHint("カスタムの繰り返しを編集")
 			}
 			Picker(selection: endKind) {
 				Text("しない").tag(EndKind.never)
@@ -66,17 +73,24 @@ struct RepeatFields: View {
 		if isReminder { IconRow(title, image) } else { Text(title) }
 	}
 
+	/// カスタムの出発点。元の規則がカスタムならそれへ戻し、そうでなければ今の選択から始める。
+	private var edited: RepeatRule {
+		if current == .custom, let rule { return rule }
+		guard choice(original) == .custom, var custom = original else { return rule ?? RepeatRule(.daily) }
+		if let end = rule?.end { custom.end = end }
+		return custom
+	}
+
 	private var repeats: Binding<Repeat> {
 		Binding { current } set: { new in
+			// 予定では、画面の ✓ を押すまで何も変えない。
+			if new == .custom, !isReminder { return isEditing = true }
+			let custom = edited
 			isCustomChosen = new == .custom
 			switch new {
 			case .never: rule = nil
 			case .preset(let preset): rule = RepeatRule(preset, end: rule?.end ?? .never)
-			case .custom:
-				// 元の規則がカスタムならそれへ戻し、そうでなければ今の選択から始める。
-				var custom = choice(original) == .custom ? original : rule ?? RepeatRule(.daily)
-				if let end = rule?.end { custom?.end = end }
-				rule = custom
+			case .custom: rule = custom
 			}
 		}
 	}
