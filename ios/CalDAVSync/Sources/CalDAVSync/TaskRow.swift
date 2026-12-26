@@ -30,7 +30,7 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 
 extension Conflict {
 	public enum Summary: Equatable, Sendable {
-		case title(String), notes(String), url(String), schedule, deletion, wholeItem
+		case title(String), notes(String), location(String), url(String), schedule, deletion, wholeItem
 	}
 
 	/// 採らなかった方の内容を、画面で選べる形にしたもの。
@@ -42,6 +42,7 @@ extension Conflict {
 			switch FieldGroup(rawValue: name) {
 			case .title: .title(Self.text(lines))
 			case .notes: .notes(Self.text(lines))
+			case .location: .location(Self.text(lines.filter { TaskDocument.Line($0).name == "LOCATION" }))
 			case .url: .url(lines.first.map { TaskDocument.Line($0).value } ?? "")
 			case .schedule: .schedule
 			default: .wholeItem

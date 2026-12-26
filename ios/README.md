@@ -5,7 +5,7 @@
 - `CalDAVSync/`: アカウントの追加、端末の保存先、送受信、競合の処理、再送。画面を持たない Swift パッケージ
 - `App/`: 画面。プロジェクトは `App/project.yml` から XcodeGen で作り、`.xcodeproj` は入れない
 
-画面の状態(編集、完了、取り消し)は `CalDAVSync` の `ListModel` に置き、Simulator なしで試せるようにしている。`App/` は表示と、入力欄の位置の受け渡しだけを受け持つ。
+画面の状態(編集、完了、取り消し)は `CalDAVSync` の `ListModel`(リマインダー)と `CalendarModel`(カレンダー)に、予定の書き換えは `EventEditing.swift` に置き、Simulator なしで試せるようにしている。`App/` は表示と、入力欄の位置の受け渡しだけを受け持つ。
 
 ## 動かす
 

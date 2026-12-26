@@ -33,14 +33,14 @@ struct TaskDetailView: View {
 				schedule.disabled(!details.canEditSchedule).environment(\.calendar, .init(identifier: .gregorian))
 				Section("整理") {
 					LabeledContent { Text(listName) } label: {
-						row("リスト", "list.bullet.circle.fill", color: tint).imageScale(.large)
+						IconRow("リスト", "list.bullet.circle.fill", color: tint).imageScale(.large)
 					}
 				}
 				.listSectionSpacing(8)
 				Section {
 					SwiftUI.Picker(selection: $details.priority) {
 						ForEach(Priority.allCases, id: \.self) { Text($0.name) }
-					} label: { row("優先順位", "exclamationmark") }
+					} label: { IconRow("優先順位", "exclamationmark") }
 				}
 			}
 			.contentMargins(.top, 8, for: .scrollContent)
@@ -81,33 +81,7 @@ struct TaskDetailView: View {
 		.listSectionSpacing(details.due == nil ? 20 : 8)
 		if details.due != nil {
 			Section {
-				SwiftUI.Picker(selection: repeats) {
-					Text("しない").tag(Repeat.never)
-					Divider()
-					ForEach(RepeatRule.Preset.allCases, id: \.self) { Text(RepeatRule($0).menuName).tag(Repeat.preset($0)) }
-					// 自分では作れないが、他のアプリで作った規則は、選び直して戻せるようにする。
-					if let rule = original.rule, rule.preset == nil { Divider(); Text("カスタム").tag(Repeat.custom) }
-				} label: { row("繰り返し", "repeat") }
-				if let rule = details.rule {
-					if rule.preset == nil, rule.text != "カスタム" { Text(rule.text).foregroundStyle(.secondary) }
-					SwiftUI.Picker(selection: endKind) {
-						Text("しない").tag(EndKind.never)
-						Text("指定日").tag(EndKind.on)
-						if case .count(let count) = rule.end { Text("\(count)回").tag(EndKind.count) }
-					} label: { row("繰り返しの終了", "stop.circle") }
-					if case .on = rule.end { DatePicker("終了日", selection: endDay, in: (details.due?.date ?? .now)..., displayedComponents: .date) }
-				}
-			}
-		}
-	}
-
-	/// ボタンの中の Label は Form の列に揃わないので、アイコンの列を自分で揃える。
-	private func row(_ title: LocalizedStringKey, _ image: String, value: String? = nil, color: Color = .secondary) -> some View {
-		HStack(spacing: 16) {
-			Image(systemName: image).foregroundStyle(color).frame(width: 28).accessibilityHidden(true)
-			VStack(alignment: .leading) {
-				Text(title)
-				if let value { Text(value).font(.caption).foregroundStyle(.tint) }
+				RepeatFields(rule: $details.rule, original: original.rule, start: details.due?.date ?? .now, presets: RepeatRule.Preset.allCases, showsIcons: true)
 			}
 		}
 	}
@@ -116,7 +90,7 @@ struct TaskDetailView: View {
 	private func header(_ title: LocalizedStringKey, _ image: String, _ value: String?, _ kind: Picker, isOn: Binding<Bool>) -> some View {
 		HStack {
 			Button { picker = picker == kind ? nil : kind } label: {
-				row(title, image, value: value).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+				IconRow(title, image, value: value).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
 			}
 			.buttonStyle(.plain)
 			.allowsHitTesting(value != nil)
@@ -144,74 +118,6 @@ struct TaskDetailView: View {
 	private var day: Binding<Date> {
 		Binding { details.due?.date ?? .now } set: { details.due?.date = $0 }
 	}
-
-	private enum Repeat: Hashable { case never, preset(RepeatRule.Preset), custom }
-
-	private var repeats: Binding<Repeat> {
-		Binding { details.rule.map { $0.preset.map(Repeat.preset) ?? .custom } ?? .never } set: { choice in
-			switch choice {
-			case .never: details.rule = nil
-			case .preset(let preset): details.rule = RepeatRule(preset, end: details.rule?.end ?? .never)
-			case .custom:
-				var rule = original.rule
-				if let end = details.rule?.end { rule?.end = end }
-				details.rule = rule
-			}
-		}
-	}
-
-	private enum EndKind { case never, on, count }
-
-	private var endKind: Binding<EndKind> {
-		Binding {
-			switch details.rule?.end { case .on: .on; case .count: .count; default: .never }
-		} set: { kind in
-			switch kind {
-			case .never: details.rule?.end = .never
-			case .on: details.rule?.end = .through(details.due?.date ?? .now)
-			case .count: break
-			}
-		}
-	}
-
-	private var endDay: Binding<Date> {
-		Binding { if case .on(let date) = details.rule?.end { date } else { .now } } set: { details.rule?.end = .through($0) }
-	}
-}
-
-/// SwiftUI の DatePicker は分の刻みを選べない。
-private struct TimeWheel: UIViewRepresentable {
-	@Binding var date: Date
-
-	func makeUIView(context: Context) -> UIDatePicker {
-		let picker = UIDatePicker()
-		picker.datePickerMode = .time
-		picker.preferredDatePickerStyle = .wheels
-		// 他のアプリで決めた 9:03 のような時刻は、5 分刻みでは表せない。
-		picker.minuteInterval = Calendar.current.component(.minute, from: date) % 5 == 0 ? 5 : 1
-		picker.addAction(UIAction { action in
-			guard let picker = action.sender as? UIDatePicker else { return }
-			context.coordinator.date.wrappedValue = picker.date
-		}, for: .valueChanged)
-		return picker
-	}
-
-	func updateUIView(_ picker: UIDatePicker, context: Context) {
-		context.coordinator.date = $date
-		if picker.date != date { picker.date = date }
-	}
-
-	func makeCoordinator() -> Coordinator { Coordinator(date: $date) }
-
-	final class Coordinator {
-		var date: Binding<Date>
-		init(date: Binding<Date>) { self.date = date }
-	}
-}
-
-private extension RepeatRule {
-	/// 選択肢の名前は、一覧の文と 1 つだけ違う。
-	var menuName: String { preset == .biweekly ? "隔週" : text }
 }
 
 private extension Priority {

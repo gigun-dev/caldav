@@ -8,13 +8,14 @@ struct DayView: View {
 	private let tints: [String: Color]
 	private let notice: AccountNotice
 	private let bar: CalendarBar
+	private let open: (EventOccurrence) -> Void
 	@State private var position = ScrollPosition(edge: .top)
 	@State private var visible = VisibleSpan()
 	/// 横に送って見えている日。
 	@State private var page: Int?
 
-	init(model: CalendarModel, days: DayIndex, tints: [String: Color], notice: AccountNotice, bar: CalendarBar) {
-		(self.model, self.days, self.tints, self.notice, self.bar) = (model, days, tints, notice, bar)
+	init(model: CalendarModel, days: DayIndex, tints: [String: Color], notice: AccountNotice, bar: CalendarBar, open: @escaping (EventOccurrence) -> Void) {
+		(self.model, self.days, self.tints, self.notice, self.bar, self.open) = (model, days, tints, notice, bar, open)
 		_page = State(initialValue: days.index(model.selected))
 	}
 
@@ -41,7 +42,7 @@ struct DayView: View {
 			LazyHStack(spacing: 0) {
 				ForEach(days.range, id: \.self) { index in
 					let day = days.date(index)
-					DayTimeline(day: day, blocks: model.agenda.days[day]?.timed ?? [], tints: tints).containerRelativeFrame(.horizontal)
+					DayTimeline(day: day, blocks: model.agenda.days[day]?.timed ?? [], tints: tints, open: open).containerRelativeFrame(.horizontal)
 				}
 			}
 			.scrollTargetLayout()
@@ -57,7 +58,7 @@ struct DayView: View {
 			notice.font(.footnote).padding(.bottom, 6)
 			Divider()
 			if !schedule.allDay.isEmpty {
-				AllDayEvents(events: schedule.allDay, tints: tints).id(model.selected)
+				AllDayEvents(events: schedule.allDay, tints: tints, open: open).id(model.selected)
 				Divider()
 			}
 		}

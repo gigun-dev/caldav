@@ -194,7 +194,7 @@ public actor TaskStore {
 
 	/// 並び順に並べた、画面の行。
 	public func rows(in list: String) throws -> [TaskRow] {
-		let conflicted = Set(try db.query("SELECT DISTINCT href FROM conflicts") { $0.text(0) ?? "" })
+		let conflicted = try conflictedHrefs()
 		return try sorted(in: list).map { item, document in
 			// 拒否された後に編集し直していれば、また送るので知らせない。
 			TaskRow(href: item.href, document: document, hasConflict: conflicted.contains(item.href),
@@ -204,7 +204,7 @@ public actor TaskStore {
 
 	private func sorted(in list: String) throws -> [(item: StoredItem, document: TaskDocument)] {
 		// タスクと予定の両方を置けるリストでは、予定も届く。
-		try items(in: list).map { ($0, TaskDocument($0.current ?? "")) }.filter { $0.1.taskCount > 0 }
+		try items(in: list).map { ($0, TaskDocument($0.current ?? "")) }.filter { $0.1.isTask }
 			.map { (pair: $0, key: $0.1.sortKey) }.sorted { $0.key < $1.key }.map(\.pair)
 	}
 
@@ -215,6 +215,14 @@ public actor TaskStore {
 		WHERE lists.events = 1 AND items.current_text IS NOT NULL ORDER BY items.href
 		""") { ($0.text(0) ?? "", $0.text(1) ?? "", $0.text(2) ?? "") }
 	}
+
+	/// 競合が残っている項目と、サーバーが受け付けず、送り直しもしない項目。
+	func troubles() throws -> (conflicted: Set<String>, rejected: [String: Int]) {
+		let rejected = try load("WHERE rejected_status != 0", []).filter { !$0.needsSending }
+		return (try conflictedHrefs(), Dictionary(uniqueKeysWithValues: rejected.compactMap { item in item.rejection.map { (item.href, $0.status) } }))
+	}
+
+	private func conflictedHrefs() throws -> Set<String> { Set(try db.query("SELECT DISTINCT href FROM conflicts") { $0.text(0) ?? "" }) }
 
 	public func draft(in list: String) throws -> Draft? {
 		try db.query("SELECT draft FROM drafts WHERE list = ?", [.text(list)]) {
@@ -347,6 +355,21 @@ public actor TaskStore {
 			var before = TaskDocument(advance.before)
 			before.touch(now)
 			try combine(before.text, base: advance.after, href: advance.href, list: advance.list)
+		}
+	}
+
+	/// 予定の編集を確定する。繰り返しを分けたときは、元の予定と新しい予定を一緒に保存し、片方だけが残らないようにする。
+	public func apply(_ change: EventChange) throws {
+		try db.transaction {
+			for new in change.created { try save(StoredItem(href: new.href, list: new.list, current: new.text)) }
+			guard let (href, list, base, edited) = change.original else { return }
+			if let edited { try combine(edited, base: base, href: href, list: list); return }
+			guard var item = try item(href), let current = item.current else { return }
+			// 開いている間に届いた変更は、消さずに残して知らせる。
+			let merged = merge(base: base, local: nil, remote: current)
+			item.current = merged.text
+			try save(item)
+			try record(merged.alternatives, for: href)
 		}
 	}
 

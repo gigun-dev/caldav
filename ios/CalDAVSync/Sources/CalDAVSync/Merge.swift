@@ -1,14 +1,16 @@
 /// 競合を比べる単位。規則は docs/modeling/17「競合」、例は test/fixtures/client-sync/merge.json。
 public enum FieldGroup: String, CaseIterable, Sendable {
-	case title, notes, schedule, url, completion, priority, order
+	case title, notes, location, schedule, url, completion, priority, order
 
 	var names: Set<String> {
 		switch self {
 		case .title: ["SUMMARY"]
 		case .notes: ["DESCRIPTION"]
+		// 地図の位置は場所の名前と対になる。片方だけ替えると、別の場所を指す。
+		case .location: ["LOCATION", "X-APPLE-STRUCTURED-LOCATION", "GEO"]
 		// 日時は組で扱う。片方の DTSTART ともう片方の DUE を混ぜると、開始が期日より後になりうる。
 		// 通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
-		case .schedule: ["DTSTART", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
+		case .schedule: ["DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
 		case .url: ["URL"]
 		case .completion: ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
 		case .priority: ["PRIORITY"]
@@ -19,7 +21,7 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 	/// 利用者が書いた中身か。負けた値を残すかどうかと、削除より優先するかどうかを決める。
 	var isContent: Bool {
 		switch self {
-		case .title, .notes, .schedule, .url: true
+		case .title, .notes, .location, .schedule, .url: true
 		case .completion, .priority, .order: false
 		}
 	}
@@ -30,7 +32,7 @@ public enum Alternative: Equatable, Sendable, Codable {
 	case field(group: String, lines: [String])
 	/// もう片方では削除されていた。
 	case deletion
-	/// 項目ごとに合わせられなかった(1 つの資源に複数の VTODO)。
+	/// 項目ごとに合わせられなかった(1 つの資源に複数の部品)。
 	case document(String)
 }
 
@@ -52,7 +54,7 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	if sameBytes(remote, base) || sameBytes(local, remote) { return MergeResult(text: local) }
 
 	let b = TaskDocument(base), l = TaskDocument(local), r = TaskDocument(remote)
-	guard b.taskCount == 1, l.taskCount == 1, r.taskCount == 1 else {
+	guard b.count == 1, l.count == 1, r.count == 1 else {
 		return MergeResult(text: local, alternatives: [.document(remote)])
 	}
 
@@ -75,12 +77,14 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	guard changed else { return MergeResult(text: remote) }
 	let stamps: Set<String> = ["DTSTAMP", "LAST-MODIFIED"]
 	for name in stamps { result.replace([name], with: l.taskLines([name])) }
+	// 日時を変えた版の番号(RFC 5545 §3.8.7.4)。戻ると、古い版とみなされる。
+	if let mine = l.sequence, mine > r.sequence ?? -1 { result.replace(["SEQUENCE"], with: l.taskLines(["SEQUENCE"])) }
 	return MergeResult(text: result.text, alternatives: alternatives)
 }
 
 private func contentChanged(from base: String, to other: String) -> Bool {
 	let b = TaskDocument(base), o = TaskDocument(other)
-	guard b.taskCount == 1, o.taskCount == 1 else { return !sameBytes(base, other) }
+	guard b.count == 1, o.count == 1 else { return !sameBytes(base, other) }
 	return FieldGroup.allCases.contains { $0.isContent && !sameBytes(b.compared($0), o.compared($0)) }
 }
 

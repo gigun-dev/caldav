@@ -11,7 +11,8 @@ struct CalendarView: View {
 	@State private var model: CalendarModel
 	@State private var path = [Screen.day]
 	@State private var isChoosingCalendars = false
-	@State private var isShowingIncomplete = false
+	@State private var isShowingNotices = false
+	@State private var opened: EventDraft?
 	@State private var today = Date.now
 	private let days = DayIndex()
 
@@ -25,22 +26,36 @@ struct CalendarView: View {
 	var body: some View {
 		let tints = Dictionary(uniqueKeysWithValues: account.lists.map { ($0.href, $0.tint) })
 		let notice = AccountNotice(account: account, enterPassword: enterPassword)
-		let bar = CalendarBar(hasIncomplete: !model.agenda.incomplete.isEmpty, showIncomplete: { isShowingIncomplete = true }, chooseCalendars: { isChoosingCalendars = true }, showReminders: showReminders)
+		let calendars = account.lists.filter(\.holdsEvents), writable = calendars.filter(\.canHoldNewEvents)
+		// 隠しているカレンダーに作ると、保存した予定が見えない。
+		let target = writable.first { !model.hidden.contains($0.href) } ?? writable.first
+		let bar = CalendarBar(hasNotices: !model.agenda.notices.isEmpty, showNotices: { isShowingNotices = true }, chooseCalendars: { isChoosingCalendars = true }, showReminders: showReminders,
+			add: target.map { list in { opened = model.newEvent(in: list.href) } })
 		NavigationStack(path: $path) {
 			MonthView(model: model, days: days, tints: tints, notice: notice, bar: bar) { path = [.day] }
-				.navigationDestination(for: Screen.self) { _ in DayView(model: model, days: days, tints: tints, notice: notice, bar: bar) }
+				.navigationDestination(for: Screen.self) { _ in DayView(model: model, days: days, tints: tints, notice: notice, bar: bar, open: open) }
 		}
-		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: account.lists.filter(\.holdsEvents), hidden: model.hidden, setHidden: setHidden) }
-		.sheet(isPresented: $isShowingIncomplete) { IncompleteEventsView(events: model.agenda.incomplete) }
+		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: calendars, hidden: model.hidden, setHidden: setHidden) }
+		.sheet(isPresented: $isShowingNotices) { EventNoticesView(model: model, syncSoon: account.syncSoon) }
+		.sheet(item: $opened) { EventSheet(draft: $0, model: model, calendars: calendars, tints: tints, syncSoon: account.syncSoon) }
 		.environment(\.today, today)
 		.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in today = .now }
 		.task { await model.run() }
+	}
+
+	private func open(_ occurrence: EventOccurrence) {
+		Task { opened = await model.open(occurrence) }
 	}
 
 	private func setHidden(_ hidden: Set<String>) {
 		UserDefaults.standard.set(hidden.sorted(), forKey: Self.hiddenKey)
 		Task { await model.setHidden(hidden) }
 	}
+}
+
+extension TaskList {
+	/// 予定を書き込めるカレンダー。サーバーから消えたものには作れない。
+	var canHoldNewEvents: Bool { holdsEvents && isWritable && !isMissing }
 }
 
 extension EnvironmentValues {
@@ -50,10 +65,12 @@ extension EnvironmentValues {
 
 /// どちらの画面にも出す、見出しと下の帯。
 struct CalendarBar {
-	let hasIncomplete: Bool
-	let showIncomplete: () -> Void
+	let hasNotices: Bool
+	let showNotices: () -> Void
 	let chooseCalendars: () -> Void
 	let showReminders: () -> Void
+	/// 書けるカレンダーがなければ nil。
+	let add: (() -> Void)?
 
 	@ToolbarContentBuilder func content(month: Date, showToday: @escaping (Date) -> Void) -> some ToolbarContent {
 		ToolbarItem(placement: .principal) {
@@ -65,9 +82,9 @@ struct CalendarBar {
 			.accessibilityElement(children: .combine)
 			.accessibilityAddTraits(.isHeader)
 		}
-		if hasIncomplete {
+		if hasNotices {
 			ToolbarItem(placement: .topBarTrailing) {
-				Button("繰り返しを表示できない予定", systemImage: "exclamationmark.triangle", action: showIncomplete).tint(.orange)
+				Button("確認が必要な予定", systemImage: "exclamationmark.triangle", action: showNotices).tint(.orange)
 			}
 		}
 		ToolbarItem(placement: .bottomBar) {
@@ -86,6 +103,8 @@ struct CalendarBar {
 			Button("カレンダー", systemImage: "calendar", action: chooseCalendars)
 			Button("リマインダー", systemImage: "checklist", action: showReminders)
 		}
+		ToolbarSpacer(.flexible, placement: .bottomBar)
+		ToolbarItem(placement: .bottomBar) { Button("予定を追加", systemImage: "plus") { add?() }.disabled(add == nil) }
 	}
 }
 
