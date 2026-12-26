@@ -28,6 +28,10 @@ struct TaskRowView: View {
 						// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
 						.onSubmit { model.submitTitle(row.href) }
 						.foregroundStyle(row.isCompleted ? .secondary : .primary)
+						// 縦に伸びる入力欄は、空の間だけ基準線を 1 行上に返し、カーソルが丸より下に出る(iOS 27.3)。
+						.alignmentGuide(.firstTextBaseline) { [isEmpty = model[title: row.href].isEmpty] size in
+							isEmpty ? UIFont.preferredFont(forTextStyle: .body).ascender : size[.firstTextBaseline]
+						}
 				}
 				if isEditing || !row.notes.isEmpty {
 					TextField("メモ", text: $model[notes: row.href], prompt: Text("メモを追加"), axis: .vertical)
