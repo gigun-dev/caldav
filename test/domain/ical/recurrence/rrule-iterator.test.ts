@@ -7,7 +7,7 @@
 // =============================================================================
 
 import { describe, expect, test } from "bun:test";
-import { RRuleIterator, type RecurrenceWallClockFields } from "../../../../src/domain/ical/recurrence";
+import { RecurrenceSearchLimitError, RRuleIterator, type RecurrenceWallClockFields } from "../../../../src/domain/ical/recurrence";
 import { parseRecurrenceRule } from "../../../../src/domain/ical/values";
 
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -176,16 +176,19 @@ describe("来る日のない規則は、終わりがある", () => {
 		["20260101", "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30"],
 		["20260101", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"],
 		["20260101", "FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30"],
-		["20260101T090000", "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30"],
-		["20260101T090000", "FREQ=HOURLY;INTERVAL=24;BYHOUR=10"],
 		// BYSETPOS の番号が、1周期の候補の数を必ず超える。
-		["20260101T090000", "FREQ=HOURLY;BYSETPOS=2"],
 		["20260101", "FREQ=WEEKLY;BYDAY=TH;BYSETPOS=5"],
 		// 2月の30日を DTSTART から補う形。
 		["20260130", "FREQ=YEARLY;BYMONTH=2"],
 	])("%s %s", (dtstart, rrule) => {
 		expect(occurrences(dtstart, rrule)).toEqual([dtstart]);
 	});
+
+	test.each(["FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=HOURLY;INTERVAL=24;BYHOUR=10", "FREQ=HOURLY;BYSETPOS=2"])(
+		"時・分・秒の規則(%s)は、無いと言い切れないので「探しきれなかった」と知らせる", (rrule) => {
+			expect(() => occurrences("20260101T090000", rrule)).toThrow(RecurrenceSearchLimitError);
+		},
+	);
 
 	test("めったに来ない規則は、打ち切らずに見つける", () => {
 		// 400 年に1度の周期を、DTSTART がその回を過ぎた直後から探す(2000-02-29 の次の同じ年は 2400 年)。
@@ -206,10 +209,11 @@ describe("来る日のない規則は、終わりがある", () => {
 	test("必ず存在しない時刻だけを指す規則は、調べる回数に上限がある", () => {
 		const start: RecurrenceWallClockFields = { year: 2026, month: 3, day: 8, hour: 2, minute: 30, second: 0 };
 		const all60 = Array.from({ length: 60 }, (_, i) => i).join(",");
-		for (const rrule of ["FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", `FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;BYHOUR=2;BYMINUTE=${all60};BYSECOND=${all60}`, "FREQ=SECONDLY"]) {
+		for (const [rrule, provenEnd] of [["FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", true], [`FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;BYHOUR=2;BYMINUTE=${all60};BYSECOND=${all60}`, false], ["FREQ=SECONDLY", false]] as const) {
 			let asked = 0;
-			const found = [...new RRuleIterator().iterate(parseRecurrenceRule(rrule), start, false, () => { asked++; return false; })];
-			expect(found).toHaveLength(1);
+			const run = () => [...new RRuleIterator().iterate(parseRecurrenceRule(rrule), start, false, () => { asked++; return false; })];
+			if (provenEnd) expect(run()).toHaveLength(1);
+			else expect(run).toThrow(RecurrenceSearchLimitError);
 			expect(asked).toBeLessThanOrEqual(10_000);
 		}
 	});

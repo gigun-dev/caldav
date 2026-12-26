@@ -17,7 +17,7 @@
 // =============================================================================
 
 import { WEEKDAYS, type RecurrenceRule, type Weekday } from "../values/recurrence-rule";
-import type { RecurrenceIterator, RecurrenceWallClockFields } from "./iterator-port";
+import { type RecurrenceIterator, RecurrenceSearchLimitError, type RecurrenceWallClockFields } from "./iterator-port";
 
 const DAY = 86_400;
 
@@ -31,7 +31,7 @@ const END = dayNumber(MAX_YEAR + 1, 1, 1) * DAY;
  * あっても、400年の中で占める位置はこの数以下しかない。
  * 時・分・秒は「合わない日・時・分」をまとめて飛ばした後の回数で、証明ではなく打ち切り。
  * 時刻が1日ずつ・1秒ずつずれる INTERVAL(最大 86,400 通り)は一巡できるが、そこへ曜日や日付の条件が
- * 重なると、何百年も先に1度だけ来る回は見落とす。
+ * 重なると、何百年も先に1度だけ来る回には届かない。無いとは言えないので、終わりではなく例外にする。
  */
 const GIVE_UP_AFTER = { YEARLY: 400, MONTHLY: 4_800, WEEKLY: 20_871, DAILY: 146_097, HOURLY: 146_097, MINUTELY: 146_097, SECONDLY: 146_097 };
 
@@ -39,7 +39,8 @@ const GIVE_UP_AFTER = { YEARLY: 400, MONTHLY: 4_800, WEEKLY: 20_871, DAILY: 146_
  * 続けて捨ててよい「夏時間で存在しない時刻」の数。毎年3月の第2日曜の 2:30(ニューヨーク)のように、
  * 必ず消える時刻だけを指す規則がある。exists は1回ごとに Intl を呼んで重く、BYMINUTE・BYSECOND を
  * 並べた規則では1年に 3,600 回になるので、周期の数(GIVE_UP_AFTER)だけでは止めきれない。
- * 毎秒の規則が1時間の切り替わりを越えられる(3,600 より大きい)値にしてある。
+ * 毎秒の規則が1時間の切り替わりを越えられる(3,600 より大きい)値にしてある。サモアが丸1日飛ばした
+ * 2011-12-30 を毎秒の規則が越えるには足りないので、達したら終わりではなく例外にする。
  */
 const MAX_GAPS = 10_000;
 
@@ -78,7 +79,7 @@ export class RRuleIterator implements RecurrenceIterator {
 				const fields = fieldsOf(at);
 				// 「invalid date や nonexistent local time の回は無視し、数えない」(§3.3.10)。
 				if (!exists(fields)) {
-					if (++gaps >= MAX_GAPS) return;
+					if (++gaps >= MAX_GAPS) throw new RecurrenceSearchLimitError();
 					continue;
 				}
 				found = true;
@@ -87,9 +88,16 @@ export class RRuleIterator implements RecurrenceIterator {
 				if (++count === rule.count) return;
 			}
 			idle = found ? 0 : idle + 1;
-			if (idle >= GIVE_UP_AFTER[rule.freq]) return;
+			if (idle >= GIVE_UP_AFTER[rule.freq]) {
+				if (isSubDaily(rule)) throw new RecurrenceSearchLimitError();
+				return;
+			}
 		}
 	}
+}
+
+function isSubDaily({ freq }: RecurrenceRule): boolean {
+	return freq === "HOURLY" || freq === "MINUTELY" || freq === "SECONDLY";
 }
 
 /** §3.3.10 の表の N/A と、終日には置けない頻度。意味が決まらないので推測せず断る。 */
@@ -99,7 +107,7 @@ function rejectForbidden(rule: RecurrenceRule, isDate: boolean): void {
 		(rule.byWeekNo !== undefined && freq !== "YEARLY" && "BYWEEKNO") ||
 		(rule.byYearDay !== undefined && (freq === "DAILY" || freq === "WEEKLY" || freq === "MONTHLY") && "BYYEARDAY") ||
 		(rule.byMonthDay !== undefined && freq === "WEEKLY" && "BYMONTHDAY") ||
-		(isDate && (freq === "HOURLY" || freq === "MINUTELY" || freq === "SECONDLY") && "a DATE value");
+		(isDate && isSubDaily(rule) && "a DATE value");
 	if (forbidden) throw new Error(`RRULE: ${forbidden} cannot be used with FREQ=${freq}`);
 }
 
