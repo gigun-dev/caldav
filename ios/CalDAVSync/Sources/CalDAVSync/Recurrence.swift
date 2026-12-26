@@ -74,7 +74,13 @@ extension TaskDocument {
 
 extension TaskDocument.Line {
 	fileprivate func due(_ device: TimeZone) -> Due? { Due(self, device: device) }
-	func replacingValue(_ new: String) -> Self { Self(String(logical.dropLast(value.count)) + new) }
+	func replacingValue(_ new: String) -> Self { with(String(logical.dropLast(value.count)) + new) }
+	func renamed(_ new: String) -> Self { with(new + logical.dropFirst(name.count)) }
+	private func with(_ logical: String) -> Self {
+		var line = Self(logical)
+		line.timeZone = timeZone
+		return line
+	}
 }
 
 extension Due {

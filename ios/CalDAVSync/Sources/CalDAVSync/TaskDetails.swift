@@ -82,8 +82,8 @@ public struct Due: Equatable, Sendable {
 
 	init?(_ line: TaskDocument.Line, device: TimeZone) {
 		let value = line.value
-		// 知らない時間帯の名前は読み替えられない。端末の時間帯とみなす。
-		let zone = value.hasSuffix("Z") ? .gmt : line.parameter("TZID").flatMap(TimeZone.init(identifier:)) ?? device
+		// 名前からも定義からも分からなければ、端末の時間帯とみなす。
+		let zone = value.hasSuffix("Z") ? .gmt : line.timeZone ?? line.timeZoneID.flatMap(TimeZone.init(tzid:)) ?? device
 		guard let date = Calendar.gregorian(zone).date(iCalendar: value) else { return nil }
 		self.init(date: date, hasTime: value.count > 8, timeZone: zone)
 	}
@@ -253,8 +253,7 @@ extension TaskDocument {
 		for name in ["EXDATE", "RDATE"] {
 			var moved: [Line] = []
 			for line in taskLines([name]) {
-				let head = String(line.logical.dropLast(line.value.count))
-				let dates = line.value.split(separator: ",").map { Due(Line(head + $0), device: device) }
+				let dates = line.value.split(separator: ",").map { Due(line.replacingValue(String($0)), device: device) }
 				guard !dates.contains(where: { $0 == nil }) else { moved.append(line); continue }
 				for case let date? in dates {
 					// 期日と違う時刻に足した回は、型が変わらない限り動かさない。

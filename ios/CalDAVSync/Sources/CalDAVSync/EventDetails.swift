@@ -210,6 +210,6 @@ extension Due {
 	/// 変えると、同じ予定の中の繰り返しの終わりや除いた回と、書き方が食い違う。
 	fileprivate func line(_ name: String, like old: TaskDocument.Line?) -> TaskDocument.Line {
 		guard let old, let known = Due(old, device: timeZone), known.hasTime == hasTime, known.timeZone == timeZone else { return line(name) }
-		return .init(name + old.logical.dropFirst(old.name.count)).replacingValue(value(at: date, utc: old.value.hasSuffix("Z")))
+		return old.renamed(name).replacingValue(value(at: date, utc: old.value.hasSuffix("Z")))
 	}
 }
