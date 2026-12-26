@@ -1,11 +1,18 @@
+import AppIntents
 import BackgroundTasks
 import SwiftUI
 
 @main
 struct CalDAVClientApp: App {
-	@State private var session = Session()
+	@State private var session: Session
 	@Environment(\.scenePhase) private var scenePhase
 	private static let refresh = "dev.gigun.caldav-client.refresh"
+
+	init() {
+		let session = Session()
+		_session = State(initialValue: session)
+		AppDependencyManager.shared.add(dependency: session)
+	}
 
 	var body: some Scene {
 		WindowGroup {

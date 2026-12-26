@@ -5,3 +5,4 @@ xcuserdata/
 *.xcodeproj/
 App/Info.plist
 Local.xcconfig
+App/CalDAVClient.entitlements

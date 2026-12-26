@@ -3,7 +3,7 @@ import Foundation
 /// 場所に着いたとき・離れたときに知らせる印。仕様は docs/modeling/18。
 public enum PlaceAlert: Hashable, Sendable {
 	case arrive(Place), leave(Place)
-	/// 登録済みの車とつながったとき・切れたとき。純正だけが鳴らせる。
+	/// 車とつながったとき・切れたとき。
 	case enterCar, leaveCar
 
 	public var place: Place? {
@@ -25,6 +25,16 @@ public enum PlaceAlert: Hashable, Sendable {
 	}
 
 	public var text: String { place.map { "\(label): \($0.title)" } ?? label }
+
+	/// 通知に出す文。純正の iOS 27.3 と同じ。一覧の札の「到着時」とは違う。
+	var notice: String {
+		switch self {
+		case .arrive(let place): "到着: \(place.title)"
+		case .leave(let place): "出発: \(place.title)"
+		case .enterCar: "車に乗りました"
+		case .leaveCar: "車から降りました"
+		}
+	}
 
 	public static func alert(at place: Place, leaving: Bool) -> PlaceAlert { leaving ? .leave(place) : .arrive(place) }
 }
