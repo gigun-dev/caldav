@@ -9,7 +9,7 @@ final class CalendarUITests: XCTestCase {
 	override func setUp() async throws {
 		continueAfterFailure = false
 		try await server.setEvents([("Early", "0900", "1000"), ("Side", "0930", "1030"), ("Late", "1500", "1600")])
-		app.launch()
+		app.launchQuietly()
 		app.signIn(to: server)
 		app.show(.calendar)
 	}
@@ -50,6 +50,7 @@ final class CalendarUITests: XCTestCase {
 
 	func test左右に送ると日が変わり今日で戻る() {
 		XCTAssert(event("Early").waitForExistence(timeout: 10))
+		app.showMorning()
 		app.swipeLeft()
 		expectDay(1)
 		expectOnScreen("Early", true)

@@ -1,0 +1,162 @@
+import Foundation
+import Testing
+@testable import CalDAVSync
+
+private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+private let calendar = "/dav/calendars/u/calendar/"
+private func at(_ text: String, _ zone: TimeZone = tokyo) -> Date { Calendar.gregorian(zone).date(iCalendar: text)! }
+private func alarm(_ trigger: String, _ more: String...) -> [String] { ["BEGIN:VALARM", "ACTION:DISPLAY", trigger] + more + ["END:VALARM"] }
+private func event(_ uid: String, _ lines: [String]...) -> String { ics(uid, ["SUMMARY:\(uid)"] + lines.joined()).replacing("VTODO", with: "VEVENT") }
+
+/// 2026-12-28 8:00(日本時間)に決めた通知。
+private func plan(tasks: [String] = [], events: [String] = [], options: AlertOptions = .init(), limit: Int = 64, now: Date = at("20261228T080000")) async throws -> AlertPlan {
+	let store = try TaskStore(path: ":memory:")
+	try await store.replaceLists([TaskList(href: list, name: "T"), TaskList(href: calendar, name: "C", holdsTasks: false, holdsEvents: true)])
+	for (home, texts) in [(list, tasks), (calendar, events)] {
+		try await store.apply(texts.map { .changed(href: home + TaskDocument($0).uid + ".ics", ServerCopy(text: $0, etag: "1")) }, token: "1", present: nil, to: home)
+	}
+	return try await AlertPlanner(store: store).plan(now: now, options: options, device: tokyo, limit: limit)
+}
+private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.map(\.date) }
+
+@Suite struct AlertPlanTests {
+	private let timed = ["SUMMARY:A", "DTSTART;TZID=Asia/Tokyo:20261228T170000", "DUE;TZID=Asia/Tokyo:20261228T170000"]
+
+	@Test func `リマインダーは期日の時刻に鳴り、メモも出す`() async throws {
+		let found = try await plan(tasks: [ics("a", timed + ["DESCRIPTION:memo"] + alarm("TRIGGER;VALUE=DATE-TIME:20261228T080000Z"))])
+		let alert = try #require(found.alerts.first)
+		#expect(found.alerts.count == 1 && alert.date == at("20261228T170000") && alert.title == "A" && alert.body == "memo" && alert.kind == .task && alert.list == list)
+		#expect(alert.start == at("20261228T170000"))
+	}
+
+	@Test func `前もって鳴る通知には、期日を出す`() async throws {
+		let found = try await plan(tasks: [ics("a", timed + alarm("TRIGGER:-PT15M"))])
+		#expect(dates(found) == [at("20261228T164500")] && found.alerts.first?.body == "今日 17:00")
+	}
+
+	@Test func `日付だけのリマインダーは、設定した時刻に鳴る`() async throws {
+		let text = ics("a", "SUMMARY:A", "DTSTART;VALUE=DATE:20261228", "DUE;VALUE=DATE:20261228")
+		#expect(try await dates(plan(tasks: [text])) == [at("20261228T090000")])
+		#expect(try await dates(plan(tasks: [text], options: .init(allDayMinutes: 20 * 60 + 30))) == [at("20261228T203000")])
+		#expect(try await dates(plan(tasks: [text], options: .init(allDayMinutes: nil))).isEmpty)
+		#expect(try await dates(plan(tasks: [text], now: at("20261228T093000"))).isEmpty)
+	}
+
+	@Test func `終わったもの、過ぎたもの、止めたもの、場所の通知は鳴らさない`() async throws {
+		let trigger = "TRIGGER;VALUE=DATE-TIME:20261228T080000Z"
+		let silent = [
+			ics("done", timed + ["STATUS:COMPLETED"] + alarm(trigger)),
+			ics("cancelled", timed + ["STATUS:CANCELLED"] + alarm(trigger)),
+			ics("past", timed + alarm("TRIGGER;VALUE=DATE-TIME:20261227T080000Z")),
+			ics("stopped", timed + alarm(trigger, "ACKNOWLEDGED:20261228T080001Z")),
+			ics("place", timed + alarm(trigger, "X-APPLE-PROXIMITY:ARRIVE")),
+			ics("none", timed + alarm(trigger).map { $0 == "ACTION:DISPLAY" ? "ACTION:NONE" : $0 }),
+			ics("mail", timed + alarm(trigger).map { $0 == "ACTION:DISPLAY" ? "ACTION:EMAIL" : $0 }),
+		]
+		let found = try await plan(tasks: silent)
+		#expect(found.alerts.isEmpty)
+		#expect(Set(found.openTasks.keys) == Set(["past", "stopped", "place", "none", "mail"].map { list + $0 + ".ics" }))
+	}
+
+	@Test func `設定で、リマインダーとカレンダーを別々に止められる`() async throws {
+		let task = ics("a", timed + alarm("TRIGGER:PT0S")), meeting = event("b", ["DTSTART;TZID=Asia/Tokyo:20261228T100000"], alarm("TRIGGER:PT0S"))
+		#expect(try await plan(tasks: [task], events: [meeting]).alerts.map(\.kind) == [.event, .task])
+		#expect(try await plan(tasks: [task], events: [meeting], options: .init(tasks: false)).alerts.map(\.kind) == [.event])
+		#expect(try await plan(tasks: [task], events: [meeting], options: .init(events: false)).alerts.map(\.kind) == [.task])
+	}
+
+	@Test func `予定は、始まりか終わりからの長さで鳴り、始まりと場所を出す`() async throws {
+		let times = ["DTSTART;TZID=Asia/Tokyo:20261229T100000", "DTEND;TZID=Asia/Tokyo:20261229T120000", "LOCATION:Room"]
+		let found = try await plan(events: [event("a", times, alarm("TRIGGER:-P1D"), alarm("TRIGGER;RELATED=END:-PT10M"), alarm("TRIGGER:-PT10M"), alarm("TRIGGER:-PT10M"))])
+		#expect(dates(found) == [at("20261228T100000"), at("20261229T095000"), at("20261229T115000")])
+		#expect(found.alerts.map(\.body) == ["明日 10:00\nRoom", "今日 10:00\nRoom", "今日 10:00\nRoom"])
+	}
+
+	@Test func `終日の予定は、端末の時間帯で数える`() async throws {
+		let found = try await plan(events: [event("a", ["DTSTART;VALUE=DATE:20261229"], alarm("TRIGGER:-PT15H"), alarm("TRIGGER:PT9H"))])
+		#expect(dates(found) == [at("20261228T090000"), at("20261229T090000")] && found.alerts.map(\.body) == ["明日", "今日"])
+	}
+
+	@Test func `繰り返しの予定は回ごとに鳴り、変えた回はその内容に従う`() async throws {
+		let start = "DTSTART;TZID=Asia/Tokyo:20261228T100000"
+		let series = event("a", [start, "RRULE:FREQ=DAILY;COUNT=5", "EXDATE;TZID=Asia/Tokyo:20261229T100000"], alarm("TRIGGER:-PT10M"))
+		let moved = ["BEGIN:VEVENT", "UID:a", "SUMMARY:Moved", "RECURRENCE-ID;TZID=Asia/Tokyo:20261230T100000", "DTSTART;TZID=Asia/Tokyo:20261230T150000"] + alarm("TRIGGER:-PT5M") + ["END:VEVENT"]
+		let cancelled = ["BEGIN:VEVENT", "UID:a", "RECURRENCE-ID;TZID=Asia/Tokyo:20261231T100000", start.replacing("1228", with: "1231"), "STATUS:CANCELLED"] + alarm("TRIGGER:-PT5M") + ["END:VEVENT"]
+		let text = series.replacing("END:VCALENDAR", with: (moved + cancelled + ["END:VCALENDAR"]).joined(separator: "\r\n"))
+		let found = try await plan(events: [text])
+		#expect(dates(found) == [at("20261228T095000"), at("20261230T145500"), at("20270101T095000")])
+		#expect(found.alerts.map(\.title) == ["a", "Moved", "a"])
+	}
+
+	@Test func `ずっと先の予定の、ずっと前の通知も見つける`() async throws {
+		let far = event("far", ["DTSTART;TZID=Asia/Tokyo:20270301T100000", "RRULE:FREQ=YEARLY"], alarm("TRIGGER:-P60D"))
+		#expect(try await dates(plan(events: [far])).first == at("20261231T100000"))
+	}
+
+	@Test func `日時で決めた通知は、繰り返しても 1 度だけ鳴る`() async throws {
+		let text = event("a", ["DTSTART;TZID=Asia/Tokyo:20261228T100000", "RRULE:FREQ=DAILY"], alarm("TRIGGER;VALUE=DATE-TIME:20261228T003000Z"))
+		#expect(try await dates(plan(events: [text])) == [at("20261228T093000")])
+	}
+
+	@Test func `日時で決めた通知は、除いていない次の回を指す`() async throws {
+		let start = "DTSTART;TZID=Asia/Tokyo:20261228T100000", trigger = alarm("TRIGGER;VALUE=DATE-TIME:20261228T003000Z")
+		let found = try await plan(events: [event("a", [start, "RRULE:FREQ=DAILY", "EXDATE;TZID=Asia/Tokyo:20261228T100000"], trigger)])
+		#expect(found.alerts.map(\.start) == [at("20261229T100000")])
+		#expect(try await plan(events: [event("a", [start, "RRULE:FREQ=DAILY;COUNT=1", "EXDATE;TZID=Asia/Tokyo:20261228T100000"], trigger)]).alerts.isEmpty)
+		let late = alarm("TRIGGER;VALUE=DATE-TIME:20261228T013000Z")
+		#expect(try await plan(events: [event("a", [start, "RRULE:FREQ=DAILY;COUNT=2", "EXDATE;TZID=Asia/Tokyo:20261229T100000"], late)]).alerts.isEmpty)
+		// 1 回だけの予定は、始まった後に決めた通知も鳴る。
+		#expect(try await dates(plan(events: [event("a", [start], late)])) == [at("20261228T103000")])
+	}
+
+	@Test func `期日の代わりに長さがあれば、終わりはそこから数える`() async throws {
+		let found = try await plan(tasks: [ics("a", ["SUMMARY:A", "DTSTART;TZID=Asia/Tokyo:20261228T100000", "DURATION:PT2H"] + alarm("TRIGGER;RELATED=END:-PT10M"))])
+		#expect(dates(found) == [at("20261228T115000")])
+	}
+
+	@Test func `同じ通知が重なっていても、先の通知を取りこぼさない`() async throws {
+		let twice = event("a", ["DTSTART;TZID=Asia/Tokyo:20260101T100000", "RRULE:FREQ=DAILY"], alarm("TRIGGER:PT0S"), alarm("TRIGGER:PT0S"), alarm("TRIGGER:PT0S"))
+		#expect(try await plan(events: [twice]).alerts.count == 64)
+	}
+
+	@Test func `予約できる数を超えたら、早いものから選ぶ`() async throws {
+		let daily = event("a", ["DTSTART;TZID=Asia/Tokyo:20260101T100000", "RRULE:FREQ=DAILY"], alarm("TRIGGER:PT0S"))
+		let task = ics("b", "SUMMARY:B", "DUE;VALUE=DATE:20261229")
+		let found = try await plan(tasks: [task], events: [daily], limit: 3)
+		#expect(dates(found) == [at("20261228T100000"), at("20261229T090000"), at("20261229T100000")])
+		#expect(try await plan(events: [daily]).alerts.count == 64)
+	}
+
+	@Test func `通知からの完了は、知らせた回だけに効く`() async throws {
+		let store = try TaskStore(path: ":memory:"), href = list + "a.ics"
+		try await store.replaceLists([TaskList(href: list, name: "T")])
+		try await store.restore(href, text: ics("a", timed + ["RRULE:FREQ=DAILY"]), in: list)
+		func due() async throws -> String? { TaskDocument(try #require(try await store.item(href)?.current)).value("DUE") }
+		let first = at("20261228T170000")
+		try await store.complete(href, due: first, now: at("20261228T171000"), device: tokyo)
+		#expect(try await due() == "20261229T170000")
+		// 2 度押しや、ほかの端末で済ませた後。
+		try await store.complete(href, due: first, now: at("20261228T171000"), device: tokyo)
+		#expect(try await due() == "20261229T170000")
+	}
+
+	@Test func `取りやめたリマインダーは、通知から完了にしない`() async throws {
+		let store = try TaskStore(path: ":memory:"), href = list + "a.ics"
+		try await store.replaceLists([TaskList(href: list, name: "T")])
+		let text = ics("a", timed + ["STATUS:CANCELLED", "RRULE:FREQ=DAILY"])
+		try await store.restore(href, text: text, in: list)
+		try await store.complete(href, due: at("20261228T170000"), now: at("20261228T171000"), device: tokyo)
+		#expect(try await store.item(href)?.current == text)
+	}
+
+	@Test func `通知から、その回の詳細を開く`() async throws {
+		let store = try TaskStore(path: ":memory:"), href = calendar + "a.ics"
+		try await store.replaceLists([TaskList(href: calendar, name: "C", holdsTasks: false, holdsEvents: true)])
+		try await store.restore(href, text: event("a", ["DTSTART;TZID=Asia/Tokyo:20261228T100000", "RRULE:FREQ=DAILY"]), in: calendar)
+		let model = await CalendarModel(store: store, hidden: [], device: tokyo)
+		let draft = try #require(await model.open(href, startingAt: at("20270105T100000")))
+		#expect(draft.occurrence?.start == at("20270105T100000"))
+		#expect(await model.selected == at("20270105"))
+		#expect(await model.open(href, startingAt: at("20270105T110000")) == nil)
+	}
+}

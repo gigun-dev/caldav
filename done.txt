@@ -48,3 +48,4 @@ x 2026-12-26 2026-12-25 日の画面で予定を長押しして作る・動か�
 x 2026-12-26 2026-12-25 続けて書くとき、改行の直後の文字が失われることがあるのを調べて直す(PC の負荷が高いときの UI テストで 1 回だけ発生。Alpha の後の Bravo と Charlie が消え、編集が終わった) +ios-client @unattended see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0092
 x 2026-12-26 2026-12-26 知らない名前の時間帯の予定を、VTIMEZONE の中身から正しい時刻で出す(今は端末の時間帯とみなす。Outlook の Tokyo Standard Time など) +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md by:claude id:0093
 x 2026-12-26 2026-12-25 サーバーのチャットからの繰り返しの完了を純正に合わせる(最後の回は控えを作らずその場で完了、期限切れは今より後の回へ進む) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0087
+x 2026-12-26 2026-12-25 リマインダーと予定の通知を自作アプリで鳴らし、設定で切り替える(純正との併用は考えない) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0084

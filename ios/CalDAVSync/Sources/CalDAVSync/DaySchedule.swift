@@ -145,7 +145,7 @@ public actor EventLibrary {
 		return Dictionary(weeks.map { ($0.id, MonthBars(occurrences, in: $0, calendar: calendar)) }) { first, _ in first }
 	}
 
-	private func events(hidden: Set<String>, device: TimeZone) async throws -> [(href: String, list: String, event: CalendarEvent)] {
+	func events(hidden: Set<String>, device: TimeZone) async throws -> [(href: String, list: String, event: CalendarEvent)] {
 		let texts = try await store.eventTexts()
 		// 終日の予定の日付は、端末の時間帯で決まる。
 		if device != self.device { (parsed, self.device) = ([:], device) }

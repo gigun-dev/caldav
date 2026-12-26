@@ -6,6 +6,7 @@ struct CalendarsView: View {
 	let calendars: [TaskList]
 	let hidden: Set<String>
 	let setHidden: (Set<String>) -> Void
+	let setNotifications: () -> Void
 	@Environment(\.dismiss) private var dismiss
 
 	var body: some View {
@@ -22,7 +23,10 @@ struct CalendarsView: View {
 			.overlay { if calendars.isEmpty { Text("カレンダーなし").foregroundStyle(.secondary) } }
 			.navigationTitle("カレンダー")
 			.navigationBarTitleDisplayMode(.inline)
-			.toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { dismiss() } } }
+			.toolbar {
+				ToolbarItem(placement: .cancellationAction) { Button("通知", systemImage: "bell", action: setNotifications) }
+				ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { dismiss() } }
+			}
 		}
 	}
 }

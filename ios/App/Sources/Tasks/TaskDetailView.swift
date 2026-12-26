@@ -64,7 +64,7 @@ struct TaskDetailView: View {
 				}
 			}
 		}
-		.interactiveDismissDisabled(hasChanges)
+		.keepsEdits(hasChanges)
 	}
 
 	@ViewBuilder private var schedule: some View {

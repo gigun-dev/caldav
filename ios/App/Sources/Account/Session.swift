@@ -11,9 +11,32 @@ final class Session {
 	}
 
 	private(set) var state = State.loading
+	let notifier = Notifier()
 
 	private let folder = URL.applicationSupportDirectory.appending(path: "Account", directoryHint: .isDirectory)
 	private var settings: URL { folder.appending(path: "account.json") }
+
+	init() {
+		notifier.complete = { [weak self] target in
+			// 通知を押しただけで起動したときは、まだ画面がない。
+			self?.open()
+			guard let self, case .ready(let account) = state else { return }
+			try? await account.store.complete(target.href, due: target.start, now: .now)
+			await notifier.refresh(account.planner, mayAsk: false)
+			await account.sync()
+		}
+	}
+
+	/// 閉じている間の同期。ほかの端末やチャットで足したものも鳴らすため。
+	func refreshInBackground() async {
+		open()
+		guard case .ready(let account) = state else { return }
+		// iOS に打ち切られたら待つのをやめる。続けると、予約を入れ替える途中で止められる。
+		let synced = AsyncStream<Void> { done in Task { await account.sync(); done.finish() } }
+		for await _ in synced {}
+		guard !Task.isCancelled else { return }
+		await notifier.refresh(account.planner, mayAsk: false)
+	}
 
 	func open() {
 		guard case .loading = state else { return }
@@ -45,6 +68,7 @@ final class Session {
 		// 消し終えるまで登録画面を出さない。先に登録し直されると、新しいパスワードと保存先まで消してしまう。
 		state = .loading
 		await account.stop()
+		await notifier.clear(account.planner)
 		try? PasswordStore(address: account.settings.address).delete()
 		try? FileManager.default.removeItem(at: folder)
 		state = .signedOut

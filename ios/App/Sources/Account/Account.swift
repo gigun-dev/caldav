@@ -12,6 +12,7 @@ final class Account {
 
 	let settings: Settings
 	let store: TaskStore
+	let planner: AlertPlanner
 	private(set) var lists: [TaskList] = []
 	private(set) var needsPassword = false
 	/// 1 日を超えて送れていない。
@@ -22,6 +23,7 @@ final class Account {
 	init(settings: Settings, folder: URL) throws {
 		self.settings = settings
 		store = try TaskStore(path: folder.appending(path: "tasks.sqlite").path(percentEncoded: false))
+		planner = AlertPlanner(store: store)
 		let passwords = PasswordStore(address: settings.address)
 		let transport = settings.address.transport {
 			guard let password = try passwords.password() else { throw MissingCredentials() }
@@ -35,6 +37,13 @@ final class Account {
 		let changes = await store.changes()
 		await reload()
 		for await _ in changes { await reload() }
+	}
+
+	/// 保存先が変わるたびに、通知の予約を合わせる。
+	func keepNotifications(_ notifier: Notifier) async {
+		let changes = await store.changes()
+		await notifier.refresh(planner)
+		for await _ in changes { await notifier.refresh(planner) }
 	}
 
 	private func reload() async {
