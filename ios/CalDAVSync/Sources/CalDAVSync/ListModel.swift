@@ -35,6 +35,8 @@ public final class ListModel {
 	@ObservationIgnored private let now: () -> Date
 	@ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 	@ObservationIgnored private let onEdit: () -> Void
+	/// 改行で次の行を開いてから、入力欄が移るまで。
+	@ObservationIgnored private var handoff: Handoff?
 	@ObservationIgnored private var lastSave: Task<Void, Never>?
 	@ObservationIgnored private var unsaved = 0
 	/// 完了したが、まだ表示している行。
@@ -84,10 +86,15 @@ public final class ListModel {
 	public subscript(title href: String) -> String {
 		get { if let editing, editing.href == href { editing.title } else { rows.first { $0.href == href }?.title ?? "" } }
 		set {
+			if href == handoff?.source { return receive(newValue) }
 			guard editing?.href == href, editing?.title != newValue else { return }
+			handoff = nil
 			// 改行は題名に入らない。改行だけが増えたのは、次の行へ進む操作。貼り付けた文字の中の改行は空白にする。
 			if newValue.contains(where: \.isNewline) {
-				if newValue.isReturn(from: editing?.title ?? "") { return submitTitle(href) }
+				if newValue.isReturn(from: editing?.title ?? ""), let line = newValue.firstIndex(where: \.isNewline) {
+					let next = newValue.index(after: line)
+					return advance(from: href, before: String(newValue[..<next]), after: String(newValue[next...]))
+				}
 				editing?.title = newValue.joinedLines
 			} else {
 				editing?.title = newValue
@@ -134,6 +141,33 @@ public final class ListModel {
 		if !draft.hasBlankTitle { open(Draft(newIn: list.href, after: draft.href)) }
 	}
 
+	/// 次の行の入力欄は、行が画面に出るまで選べない。それまでに打った文字は、前の行の入力欄に「題名、改行、続き」の形で届く。
+	private struct Handoff {
+		let source: String
+		/// 次の行の題名より前と後ろにある、前の行の文字。
+		let before: String, after: String
+	}
+
+	private func advance(from source: String, before: String, after: String) {
+		guard let editing else { return }
+		submitTitle(editing.href)
+		if self.editing != nil { handoff = Handoff(source: source, before: before, after: after) }
+	}
+
+	private func receive(_ text: String) {
+		// 入力欄が移ると、前の行の入力欄は元の題名に戻る。その知らせは、続きではない。
+		guard let handoff, text.hasPrefix(handoff.before), text.hasSuffix(handoff.after), text.count >= handoff.before.count + handoff.after.count else { return }
+		let typed = text.dropFirst(handoff.before.count).dropLast(handoff.after.count), title = typed.prefix { !$0.isNewline }
+		if editing?.title != String(title) {
+			editing?.title = String(title)
+			saveDraft()
+		}
+		// ここでは、続けて打った改行と貼り付けた改行を見分けられない。打った文字を失わないほうを採り、行を分ける。
+		guard title.endIndex < typed.endIndex else { return }
+		advance(from: handoff.source, before: handoff.before + typed[...title.endIndex], after: handoff.after)
+		receive(text)
+	}
+
 	private func isBlankNew(_ draft: Draft) -> Bool { draft.isNew && draft.hasBlankTitle && draft.notes.isEmpty }
 
 	private func open(_ draft: Draft) {
@@ -154,6 +188,7 @@ public final class ListModel {
 	}
 
 	private func commit() {
+		handoff = nil
 		guard let draft = editing else { return }
 		editing = nil
 		let (date, revision) = (now(), undoRevision)
