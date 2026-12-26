@@ -94,8 +94,8 @@ public struct Agenda: Equatable, Sendable {
 			case incomplete
 			/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
 			case conflict
-			/// サーバーが受け付けなかった。値は状態コード。
-			case rejected(Int)
+			/// サーバーが受け付けなかった。
+			case rejected(Refusal)
 		}
 
 		public var id: String { "\(href) \(kind)" }

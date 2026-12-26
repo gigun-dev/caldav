@@ -144,6 +144,62 @@ private let original = ics("a", "SUMMARY:牛乳を買う", "STATUS:NEEDS-ACTION"
 		#expect(server.text(href) != nil)
 	}
 
+	@Test func `断られた削除は項目を戻して知らせ、消し直したらまた送る`() async throws {
+		let server = FakeServer(), device = try await Device(server)
+		server.put(a, original)
+		_ = try await device.engine.sync()
+		try await device.store.delete(a)
+		server.onRequest { $0.method == "DELETE" ? .status(403) : .none }
+		_ = try await device.engine.sync()
+		_ = try await device.engine.sync()
+		#expect(server.requests("DELETE").count == 1)
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [Refusal(status: 403, isDeletion: true)])
+		#expect(try await device.store.troubles().rejected == [a: Refusal(status: 403, isDeletion: true)])
+
+		// 項目が変わったら、前の知らせは消える。
+		server.put(a, original.replacing("SUMMARY:", with: "SUMMARY:新"))
+		_ = try await device.engine.sync()
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [nil])
+
+		server.onRequest { _ in .none }
+		try await device.store.delete(a)
+		#expect(try await device.engine.sync() == .finished)
+		#expect(server.text(a) == nil)
+		#expect(try await device.store.item(a) == nil)
+	}
+
+	@Test func `断られた編集を元に戻したら、知らせを消す`() async throws {
+		let server = FakeServer(), device = try await Device(server)
+		server.put(a, original)
+		_ = try await device.engine.sync()
+		let before = try #require(try await device.store.item(a)?.current)
+		try await device.store.edit(a) { $0.setTitle("B", now: now) }
+		server.onRequest { $0.method == "PUT" ? .status(403) : .none }
+		_ = try await device.engine.sync()
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [Refusal(status: 403, isDeletion: false)])
+		try await device.store.restore(a, text: before, in: list)
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [nil])
+		// 同じ編集をやり直したら、また送る。
+		try await device.store.edit(a) { $0.setTitle("B", now: now) }
+		_ = try await device.engine.sync()
+		#expect(server.requests("PUT").count == 2)
+		// 他の端末から、同じ内容がサーバーに届いた。
+		server.put(a, try #require(try await device.store.item(a)?.current))
+		_ = try await device.engine.sync()
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [nil])
+	}
+
+	@Test func `送っている間に取り消した削除は、断られても知らせない`() async throws {
+		let server = FakeServer(), device = try await Device(server)
+		server.put(a, original)
+		_ = try await device.engine.sync()
+		let text = try await device.store.delete(a)
+		_ = try await device.store.beginSending(a)
+		try await device.store.restore(a, text: text, in: list)
+		try await device.store.rejectSending(a, status: 403)
+		#expect(try await device.store.rows(in: list).map(\.refusal) == [nil])
+	}
+
 	@Test func `認証が切れたら止めて、変更は残す`() async throws {
 		let server = FakeServer(), device = try await Device(server)
 		_ = try await device.store.create(title: "A", in: list, now: now)

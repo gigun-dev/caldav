@@ -12,7 +12,8 @@ struct EventNoticesView: View {
 
 	var body: some View {
 		let conflicts = notices { $0 == .conflict }, incomplete = notices { $0 == .incomplete }
-		let rejected = notices { if case .rejected = $0 { true } else { false } }
+		let rejected = notices { if case .rejected(let refusal) = $0 { !refusal.isDeletion } else { false } }
+		let undeleted = notices { if case .rejected(let refusal) = $0 { refusal.isDeletion } else { false } }
 		NavigationStack {
 			List {
 				if !conflicts.isEmpty {
@@ -22,6 +23,9 @@ struct EventNoticesView: View {
 				}
 				if !rejected.isEmpty {
 					Section { ForEach(rejected) { Text($0.displayTitle) } } footer: { Text("サーバーが受け付けませんでした。内容はこの端末にあります。") }
+				}
+				if !undeleted.isEmpty {
+					Section { ForEach(undeleted) { Text($0.displayTitle) } } footer: { Text("サーバーが削除を受け付けなかったので、元に戻しました。") }
 				}
 				if !incomplete.isEmpty {
 					Section { ForEach(incomplete) { Text($0.displayTitle) } } footer: {
