@@ -36,8 +36,8 @@ struct TaskRowView: View {
 						.foregroundStyle(.secondary)
 				}
 				if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
-				if let status = row.rejectedStatus {
-					Label("サーバーが受け付けませんでした(\(status))。内容はこの端末にあります", systemImage: "exclamationmark.triangle")
+				if let refusal = row.refusal {
+					Label(refusal.isDeletion ? "サーバーが削除を受け付けませんでした(\(refusal.status))" : "サーバーが受け付けませんでした(\(refusal.status))。内容はこの端末にあります", systemImage: "exclamationmark.triangle")
 						.font(.caption).foregroundStyle(.orange)
 				}
 				if row.hasConflict {

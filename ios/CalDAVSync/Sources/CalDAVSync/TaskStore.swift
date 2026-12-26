@@ -30,6 +30,12 @@ public struct Rejection: Equatable, Sendable {
 	var text: String?
 }
 
+/// 画面で知らせる、サーバーが受け付けなかった変更。
+public struct Refusal: Hashable, Sendable {
+	public let status: Int
+	public let isDeletion: Bool
+}
+
 public struct StoredItem: Sendable {
 	public let href: String
 	public let list: String
@@ -43,8 +49,14 @@ public struct StoredItem: Sendable {
 	var isEdited: Bool { !same(current, confirmed?.text) }
 	var needsSending: Bool {
 		if outgoing != nil { return true }
-		if let rejection, same(rejection.text, current) { return false }
+		// 断られた削除は、項目を戻してある。また消えているなら、利用者が消し直した。
+		if let text = rejection?.text, same(text, current) { return false }
 		return isEdited
+	}
+	/// 断られたままの変更。編集し直していれば、また送るので知らせない。
+	var refusal: Refusal? {
+		guard let rejection, outgoing == nil, same(current, rejection.text ?? confirmed?.text) else { return nil }
+		return Refusal(status: rejection.status, isDeletion: rejection.text == nil)
 	}
 }
 
@@ -196,9 +208,7 @@ public actor TaskStore {
 	public func rows(in list: String) throws -> [TaskRow] {
 		let conflicted = try conflictedHrefs()
 		return try sorted(in: list).map { item, document in
-			// 拒否された後に編集し直していれば、また送るので知らせない。
-			TaskRow(href: item.href, document: document, hasConflict: conflicted.contains(item.href),
-				rejectedStatus: item.needsSending ? nil : item.rejection?.status)
+			TaskRow(href: item.href, document: document, hasConflict: conflicted.contains(item.href), refusal: item.refusal)
 		}
 	}
 
@@ -217,9 +227,9 @@ public actor TaskStore {
 	}
 
 	/// 競合が残っている項目と、サーバーが受け付けず、送り直しもしない項目。
-	func troubles() throws -> (conflicted: Set<String>, rejected: [String: Int]) {
-		let rejected = try load("WHERE rejected_status != 0", []).filter { !$0.needsSending }
-		return (try conflictedHrefs(), Dictionary(uniqueKeysWithValues: rejected.compactMap { item in item.rejection.map { (item.href, $0.status) } }))
+	func troubles() throws -> (conflicted: Set<String>, rejected: [String: Refusal]) {
+		let rejected = try load("WHERE rejected_status != 0", [])
+		return (try conflictedHrefs(), Dictionary(uniqueKeysWithValues: rejected.compactMap { item in item.refusal.map { (item.href, $0) } }))
 	}
 
 	private func conflictedHrefs() throws -> Set<String> { Set(try db.query("SELECT DISTINCT href FROM conflicts") { $0.text(0) ?? "" }) }
@@ -499,8 +509,11 @@ public actor TaskStore {
 	func rejectSending(_ href: String, status: Int) throws {
 		try db.transaction {
 			guard var item = try item(href), let outgoing = item.outgoing else { return }
-			item.rejection = Rejection(status: status, text: outgoing.text)
 			item.outgoing = nil
+			// 送っている間に削除を取り消していたら、断られても知らせることはない。
+			if outgoing.text != nil || item.current == nil { item.rejection = Rejection(status: status, text: outgoing.text) }
+			// 消えたままにすると、サーバーに残っていることに気づけない。戻して、画面で知らせる。
+			if outgoing.text == nil, item.current == nil { item.current = item.confirmed?.text }
 			try save(item)
 		}
 	}
@@ -549,6 +562,8 @@ public actor TaskStore {
 
 	private func reconcile(_ original: StoredItem, with remote: ServerCopy?) throws {
 		var item = original
+		// 断られた削除の知らせは、項目が変わったら古い。
+		if item.rejection?.text == nil { item.rejection = nil }
 		let base: String
 		switch (item.outgoing, item.confirmed) {
 		case (.create(let sent), _):
@@ -612,8 +627,11 @@ public actor TaskStore {
 		}
 	}
 
-	private func save(_ item: StoredItem) throws {
+	private func save(_ new: StoredItem) throws {
 		notify()
+		var item = new
+		// 断られた編集をやめたか、サーバーが同じ内容になった。残すと、同じ編集をやり直しても送らない。
+		if item.rejection?.text != nil, !item.isEdited { item.rejection = nil }
 		// サーバーにも画面にもなく、結果待ちでもないものは残さない。
 		if item.confirmed == nil, item.current == nil, item.outgoing == nil {
 			return try db.run("DELETE FROM items WHERE href = ?", [.text(item.href)])

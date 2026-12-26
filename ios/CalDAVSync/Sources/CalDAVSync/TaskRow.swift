@@ -12,15 +12,15 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 	/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
 	public let hasConflict: Bool
 	/// サーバーが受け付けなかったときの状態コード。
-	public let rejectedStatus: Int?
+	public let refusal: Refusal?
 	var text: String
 
-	init(href: String, document: TaskDocument, hasConflict: Bool = false, rejectedStatus: Int? = nil) {
+	init(href: String, document: TaskDocument, hasConflict: Bool = false, refusal: Refusal? = nil) {
 		self.href = href
 		(title, notes, isCompleted, isRecurring) = (document.title, document.notes, document.isCompleted, document.isRecurring)
 		let details = document.details()
 		(priority, due, rule) = (details.priority, details.due, details.rule)
-		(self.hasConflict, self.rejectedStatus) = (hasConflict, rejectedStatus)
+		(self.hasConflict, self.refusal) = (hasConflict, refusal)
 		text = document.text
 	}
 
