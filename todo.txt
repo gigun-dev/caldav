@@ -41,4 +41,3 @@
 (C) 2026-12-27 通知を長押しして後で知らせる(1時間後・13:00・明日)を選べるようにする +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0098
 (D) 2026-12-27 場所の通知の「自宅」を、アプリで一度登録して選べるようにする +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0099
 (D) 2026-12-27 編集中の行に純正と同じ日付・場所のボタンを出す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0100
-(B) 2026-12-27 リマインダーの「リスト」のウィジェットを作る(大きさ4種類、リストを選ぶ、丸で完了) +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0101
