@@ -248,6 +248,43 @@ final class TasksUITests: XCTestCase {
 		for part in parts { XCTAssert(text.contains(part), "\(part)\n\(text)", line: line) }
 	}
 
+	func test場所の通知を札で見せて詳細で変えられる() async throws {
+		try await server.addTaskAtStation("Alpha")
+		// 画面に戻ったときの同期で受け取る。
+		XCUIDevice.shared.press(.home)
+		app.activate()
+		XCTAssert(app.staticTexts["到着時: Tokyo Station"].waitForExistence(timeout: 10))
+		openDetails(of: "Alpha")
+		app.swipeUp()
+		XCTAssertEqual(app.switches["場所"].firstMatch.value as? String, "1")
+		app.buttons.matching(NSPredicate(format: "label CONTAINS '到着時'")).firstMatch.tap()
+		app.buttons["出発時"].firstMatch.tap()
+		// 選んだ場所を押すと、範囲を直せる。
+		app.buttons["Tokyo Station"].firstMatch.tap()
+		let radius = app.descendants(matching: .any)["リマインダーの半径"].firstMatch
+		XCTAssert(radius.waitForExistence(timeout: 10))
+		XCTAssertEqual(radius.value as? String, "150 m")
+		let handle = radius.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+		handle.press(forDuration: 0.1, thenDragTo: handle.withOffset(CGVector(dx: 50, dy: 0)))
+		XCTAssertNotEqual(radius.value as? String, "150 m")
+		app.navigationBars["場所"].buttons.firstMatch.tap()
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(app.staticTexts["出発時: Tokyo Station"].waitForExistence(timeout: 5))
+		try await waitForText(of: "Alpha", ["X-APPLE-PROXIMITY:DEPART", "X-TITLE=Tokyo Station"])
+
+		openDetails(of: "Alpha")
+		app.swipeUp()
+		turn("場所")
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(app.staticTexts["出発時: Tokyo Station"].waitForNonExistence(timeout: 5))
+		var text = "VALARM"
+		for _ in 0 ..< 50 where text.contains("VALARM") {
+			text = try await server.text(of: "Alpha") ?? "VALARM"
+			try await Task.sleep(for: .milliseconds(200))
+		}
+		XCTAssertFalse(text.contains("VALARM"), text)
+	}
+
 	func testカスタムの繰り返しを選んで保存する() async throws {
 		write("Alpha")
 		openDetails(of: "Alpha")

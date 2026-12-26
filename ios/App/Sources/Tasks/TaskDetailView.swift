@@ -14,6 +14,7 @@ struct TaskDetailView: View {
 	/// 開いている選択欄。同時に開くのは 1 つだけ。
 	@State private var picker: Picker?
 	@State private var asksToDiscard = false
+	@State private var picksPlace = false
 	@Environment(\.dismiss) private var dismiss
 
 	/// `lists` は、移す先に選べるリスト。
@@ -49,7 +50,9 @@ struct TaskDetailView: View {
 						ForEach(Priority.allCases, id: \.self) { Text($0.name) }
 					} label: { IconRow("優先順位", "exclamationmark") }
 				}
+				PlaceFields(alert: $details.place, picksPlace: $picksPlace)
 			}
+			.navigationDestination(isPresented: $picksPlace) { PlacePicker(alert: $details.place) }
 			.contentMargins(.top, 8, for: .scrollContent)
 			.animation(.default, value: picker)
 			.animation(.default, value: details.due?.hasTime)

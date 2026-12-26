@@ -9,6 +9,7 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 	public let priority: Priority
 	public let due: Due?
 	public let rule: RepeatRule?
+	public let place: PlaceAlert?
 	/// 他の端末と同じところを変えていて、採らなかった方の内容が残っている。
 	public let hasConflict: Bool
 	/// サーバーが受け付けなかったときの状態コード。
@@ -19,7 +20,7 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 		self.href = href
 		(title, notes, isCompleted, isRecurring) = (document.title, document.notes, document.isCompleted, document.isRecurring)
 		let details = document.details()
-		(priority, due, rule) = (details.priority, details.due, details.rule)
+		(priority, due, rule, place) = (details.priority, details.due, details.rule, details.place)
 		(self.hasConflict, self.refusal) = (hasConflict, refusal)
 		text = document.text
 	}
@@ -30,7 +31,7 @@ public struct TaskRow: Equatable, Sendable, Identifiable {
 
 extension Conflict {
 	public enum Summary: Equatable, Sendable {
-		case title(String), notes(String), location(String), url(String), schedule, deletion, wholeItem
+		case title(String), notes(String), location(String), url(String), schedule, place(String), deletion, wholeItem
 	}
 
 	/// 採らなかった方の内容を、画面で選べる形にしたもの。
@@ -45,6 +46,7 @@ extension Conflict {
 			case .location: .location(Self.text(lines.filter { TaskDocument.Line($0).name == "LOCATION" }))
 			case .url: .url(lines.first.map { TaskDocument.Line($0).value } ?? "")
 			case .schedule: .schedule
+			case .place: .place(lines.lazy.compactMap { [TaskDocument.Line].placeAlert(in: $0) }.first?.text ?? "")
 			default: .wholeItem
 			}
 		}

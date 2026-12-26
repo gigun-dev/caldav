@@ -84,6 +84,14 @@ struct TestServer {
 		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
 	}
 
+	/// 東京駅に着くと鳴る。形は純正と同じ。
+	func addTaskAtStation(_ title: String) async throws {
+		let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VTODO", "UID:\(title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(title)",
+			"BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:19760401T005545Z", "UID:place", "X-APPLE-PROXIMITY:ARRIVE",
+			"X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-APPLE-RADIUS=150;X-APPLE-REFERENCEFRAME=1;X-TITLE=Tokyo Station:geo:35.681072,139.767427", "END:VALARM", "END:VTODO", "END:VCALENDAR", ""]
+		_ = try await send("PUT", list + title + ".ics", headers: ["Content-Type": "text/calendar; charset=utf-8"], body: lines.joined(separator: "\r\n"))
+	}
+
 	/// 始まりの時刻に鳴る。
 	func addEvent(_ title: String, startsIn seconds: TimeInterval) async throws {
 		let lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//ui test//EN", "BEGIN:VEVENT", "UID:\(title)", "DTSTAMP:20261225T000000Z", "SUMMARY:\(title)", "DTSTART:\(utc(in: seconds))", "DURATION:PT1H"] + alarm + ["END:VEVENT", "END:VCALENDAR", ""]
