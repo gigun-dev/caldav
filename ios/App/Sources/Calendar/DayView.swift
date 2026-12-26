@@ -9,7 +9,7 @@ struct DayView: View {
 	private let notice: AccountNotice
 	private let bar: CalendarBar
 	private let open: (EventOccurrence) -> Void
-	@State private var position = ScrollPosition(edge: .top)
+	@State private var position = ScrollPosition(y: DayView.nowOffset)
 	@State private var visible = VisibleSpan()
 	/// 横に送って見えている日。
 	@State private var page: Int?
@@ -69,7 +69,6 @@ struct DayView: View {
 		model.select(day)
 	}
 
-	private func scrollToNow() {
-		position.scrollTo(y: max(0, DayMetrics.y(DayMetrics.minute(.now)) - 200))
-	}
+	private static var nowOffset: CGFloat { max(0, DayMetrics.y(DayMetrics.minute(.now)) - 200) }
+	private func scrollToNow() { position.scrollTo(y: Self.nowOffset) }
 }

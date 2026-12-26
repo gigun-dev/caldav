@@ -24,6 +24,13 @@ extension XCUIApplication {
 		}
 	}
 
+	/// 日の画面の朝 9 時ごろを、画面の中ほどに置く。開いたときの位置は今の時刻で変わり、予定が隠れることがある。
+	func showMorning() {
+		for _ in 0 ..< 3 { swipeDown(velocity: .fast) }
+		let middle = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+		middle.press(forDuration: 0, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -150)), withVelocity: .slow, thenHoldForDuration: 0.3)
+	}
+
 	/// 日の画面の予定。
 	func events(_ title: String) -> XCUIElementQuery { descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title + "、")) }
 
