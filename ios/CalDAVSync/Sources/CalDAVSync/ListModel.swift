@@ -177,12 +177,19 @@ public final class ListModel {
 		focused = .title(draft.href)
 	}
 
-	/// 詳細画面での編集を保存する。`row` は開いたときの行。
-	public func save(_ details: TaskDetails, for row: TaskRow) {
+	/// 詳細画面での編集を保存する。`row` は開いたときの行。`target` がこのリストでなければ、そちらへ移す。
+	public func save(_ details: TaskDetails, for row: TaskRow, in target: String) {
 		guard list.isWritable else { return }
 		var document = TaskDocument(row.text)
 		document.apply(details, now: now())
 		let (edited, list) = (document.text, list.href)
+		guard target == list else {
+			rows.removeAll { $0.href == row.href }
+			return save { [store] in
+				try await store.commit(edited, base: row.text, href: row.href, movingTo: target)
+				return true
+			}
+		}
 		if let i = rows.firstIndex(where: { $0.href == row.href }) { rows[i] = TaskRow(href: row.href, document: document, hasConflict: rows[i].hasConflict) }
 		save { [store] in try await store.commit(edited, base: row.text, href: row.href, in: list) != .nothing }
 	}

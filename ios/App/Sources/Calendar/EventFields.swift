@@ -30,7 +30,7 @@ struct EventFields: View {
 		if draft.canChangeSeries {
 			Section {
 				RepeatFields(rule: $draft.details.rule, original: draft.original.rule, start: draft.details.start.date,
-					presets: [.daily, .weekly, .biweekly, .monthly, .yearly], showsIcons: false)
+					presets: [.daily, .weekly, .biweekly, .monthly, .yearly], isReminder: false)
 			}
 		}
 		Section("位置情報") {

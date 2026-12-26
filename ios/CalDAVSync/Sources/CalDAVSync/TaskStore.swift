@@ -124,7 +124,7 @@ public actor TaskStore {
 	private static func migrate(_ db: Database) throws {
 		let version = try db.query("PRAGMA user_version") { $0.int(0) }.first ?? 0
 		// 新しい版のアプリが作った保存先を古い版で開くと、知らない列を壊しかねない。
-		guard version <= 2 else { throw StoreError.unsupportedVersion(version) }
+		guard version <= 3 else { throw StoreError.unsupportedVersion(version) }
 		try db.transaction {
 			if version < 1 {
 				try db.execute("""
@@ -162,6 +162,10 @@ public actor TaskStore {
 				ALTER TABLE lists ADD COLUMN events INTEGER NOT NULL DEFAULT 0;
 				PRAGMA user_version = 2;
 				""")
+			}
+			if version < 3 {
+				// 別のリストへ移した項目の、移した先。
+				try db.execute("ALTER TABLE items ADD COLUMN moved_to TEXT; PRAGMA user_version = 3;")
 			}
 		}
 	}
@@ -289,6 +293,35 @@ public actor TaskStore {
 		try save(item)
 		try record(merged.alternatives, for: item.href)
 		return .saved
+	}
+
+	/// 詳細画面での編集を確定し、別のリストへ移す。純正と同じく、新しい番号で作って元を消す。
+	/// 同じ番号のままだと、送る前に元のリストへ戻したとき、削除を待つ元の項目と名前がぶつかる。
+	public func commit(_ edited: String, base: String, href: String, movingTo list: String) throws {
+		try db.transaction {
+			let old = try item(href), current = old?.current
+			let merged = current.map { merge(base: base, local: edited, remote: $0) } ?? MergeResult(text: edited)
+			let uid = UUID().uuidString
+			func renewed(_ text: String) -> String {
+				var document = TaskDocument(text)
+				document.renew(uid: uid)
+				// 元のリストでの順番は、移した先では意味がない。純正も外し、作った日時の順に置かれる。
+				document.replace(["X-APPLE-SORT-ORDER"], with: [])
+				return document.text
+			}
+			var new = StoredItem(href: list + uid + ".ics", list: list)
+			new.current = merged.text.map(renewed)
+			try save(new)
+			// まだ選んでもらっていない競合も、一緒に移す。
+			try record((conflicts(for: href).map(\.alternative) + merged.alternatives).map { if case .document(let text) = $0 { .document(renewed(text)) } else { $0 } }, for: new.href)
+			guard var old else { return }
+			// 削除が断られて元が戻ったときに、移した先で片付けた競合をもう一度出さない。
+			try db.run("DELETE FROM conflicts WHERE href = ?", [.text(href)])
+			old.current = nil
+			try save(old)
+			// 送る前にもう一度移したら、最初の元も、最後の移した先を待つ。
+			try db.run("UPDATE items SET moved_to = ? WHERE href = ? OR moved_to = ?", [.text(new.href), .text(href), .text(href)])
+		}
 	}
 
 	/// `after` の下へ動かす。nil は先頭。
@@ -475,13 +508,22 @@ public actor TaskStore {
 	}
 
 	func pendingHrefs(in list: String) throws -> [String] {
-		try allItems(in: list).filter(\.needsSending).map(\.href)
+		try allItems(in: list).filter { try $0.needsSending && !waitsForMove($0) }.map(\.href)
+	}
+
+	/// 移した元の削除は、移した先がサーバーに保存されるまで送らない。
+	/// リストは順に送るので、先に消すと、移した先が断られたときや送る前に端末を失ったときに、サーバーのどこにも残らない。
+	private func waitsForMove(_ item: StoredItem) throws -> Bool {
+		guard item.current == nil, item.outgoing == nil else { return false }
+		return try !db.query("""
+		SELECT 1 FROM items AS old JOIN items AS new ON new.href = old.moved_to WHERE old.href = ? AND new.confirmed_text IS NULL
+		""", [.text(item.href)]) { $0.int(0) }.isEmpty
 	}
 
 	/// 次に送る要求を決めて保存する。結果の分からない要求が残っていれば、それをそのまま返す。
 	func beginSending(_ href: String) throws -> Outgoing? {
 		try db.transaction {
-			guard var item = try item(href), item.needsSending else { return nil }
+			guard var item = try item(href), item.needsSending, try !waitsForMove(item) else { return nil }
 			if let outgoing = item.outgoing { return outgoing }
 			let outgoing: Outgoing
 			switch (item.current, item.confirmed) {

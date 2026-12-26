@@ -208,6 +208,24 @@ public struct TaskDocument: Sendable {
 		lines.insert(contentsOf: new.joined(), at: anchor)
 	}
 
+	/// 別の項目にする。1 回だけ変えた回(別の部品)と通知の番号も、すべて新しくする。
+	mutating func renew(uid: String) {
+		var stack: [String] = [], alarmIDs: [String: String] = [:]
+		for i in lines.indices {
+			switch (lines[i].name, stack.last) {
+			case ("BEGIN", _): stack.append(lines[i].value.uppercased())
+			case ("END", _): stack.removeLast(min(1, stack.count))
+			case ("UID", kind): lines[i] = Line("UID:\(uid)")
+			case ("UID", "VALARM"), ("X-WR-ALARMUID", "VALARM"):
+				// 1 つの通知の 2 つの番号は、同じ値のまま揃える。
+				let id = alarmIDs[lines[i].value] ?? UUID().uuidString
+				alarmIDs[lines[i].value] = id
+				lines[i] = lines[i].replacingValue(id)
+			default: break
+			}
+		}
+	}
+
 	// MARK: 時間帯
 
 	func timeZones() -> [String: [Line]] {

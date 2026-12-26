@@ -25,13 +25,25 @@ public actor AccountSync {
 
 		let tokens = Dictionary(status.responses.map { ($0.collectionHref, $0.properties.syncToken) }, uniquingKeysWith: { $1 })
 		var failed = false, after: TimeInterval?
+		var settled: [String] = []
 		for list in try await store.lists() where !list.isMissing {
 			// 送る変更がなく、サーバーの token も手元と同じなら、このリストには何も起きていない。
 			if let token = tokens[list.href] ?? nil, try await store.syncToken(of: list.href) == token,
-				try await store.pendingHrefs(in: list.href).isEmpty { continue }
+				try await store.pendingHrefs(in: list.href).isEmpty { settled.append(list.href); continue }
 			switch try await engine(for: list.href).sync() {
-			case .finished: break
+			case .finished: settled.append(list.href)
 			// 一覧を得た後に消えた。次の一覧で片付く。
+			case .listMissing: failed = true
+			case .needsCredentials: return .needsCredentials
+			case .retry(let seconds):
+				failed = true
+				after = [after, seconds].compactMap(\.self).max()
+			}
+		}
+		// 後のリストへ移した項目の元は、移した先を送った今になって消せる。失敗したリストは、間を空けるためここでは送らない。
+		for list in settled where try await !store.pendingHrefs(in: list).isEmpty {
+			switch try await engine(for: list).sync() {
+			case .finished: break
 			case .listMissing: failed = true
 			case .needsCredentials: return .needsCredentials
 			case .retry(let seconds):

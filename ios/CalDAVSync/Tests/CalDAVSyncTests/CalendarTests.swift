@@ -306,7 +306,7 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 		#expect(titles("20290603") == [])
 	}
 
-	@Test func 版1の保存先を内容を残したまま開く() async throws {
+	@Test(arguments: [1, 2]) func 古い版の保存先を内容を残したまま開く(_ version: Int) async throws {
 		let path = FileManager.default.temporaryDirectory.appending(path: "caldavsync-\(UUID().uuidString).sqlite").path
 		defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
 		do {
@@ -316,7 +316,8 @@ private func shown(_ text: String, _ from: String, _ to: String, device: TimeZon
 		}
 		do {
 			let old = try Database(path: path)
-			try old.execute("ALTER TABLE lists DROP COLUMN tasks; ALTER TABLE lists DROP COLUMN events; PRAGMA user_version = 1;")
+			try old.execute("ALTER TABLE items DROP COLUMN moved_to; PRAGMA user_version = \(version);")
+			if version < 2 { try old.execute("ALTER TABLE lists DROP COLUMN tasks; ALTER TABLE lists DROP COLUMN events;") }
 		}
 		let store = try TaskStore(path: path)
 		#expect(try await store.rows(in: list).map(\.title) == ["残る"])

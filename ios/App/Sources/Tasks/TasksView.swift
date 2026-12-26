@@ -3,6 +3,7 @@ import SwiftUI
 
 /// 1 つのリスト。仕様は docs/modeling/16。
 struct TasksView: View {
+	private let account: Account
 	private let list: TaskList
 	@State private var model: ListModel
 	@State private var conflicted: TaskRow?
@@ -11,7 +12,7 @@ struct TasksView: View {
 	private let refresh: () async -> Void
 
 	init(account: Account, list: TaskList) {
-		self.list = list
+		(self.account, self.list) = (account, list)
 		refresh = { await account.sync() }
 		_model = State(initialValue: ListModel(list: list, store: account.store) { account.syncSoon() })
 	}
@@ -94,11 +95,15 @@ struct TasksView: View {
 		.onDisappear { model.focus(nil) }
 		.task { await model.run() }
 		.sheet(item: $conflicted) { row in ConflictView(title: row.title) { await model.conflicts(for: row.href) } resolve: { model.resolve($0, useAlternative: $1) } }
-		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list) { model.save($0, for: row) } }
+		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list, lists: account.lists.filter(\.canHoldNewTasks)) { model.save($0, for: row, in: $1.href) } }
 		.alert(model.problem == .notSaved ? "保存できませんでした" : "この繰り返しは完了にできません", isPresented: $model.hasProblem) {} message: {
 			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回の日付を決められません。")
 		}
 	}
+}
+
+private extension TaskList {
+	var canHoldNewTasks: Bool { holdsTasks && isWritable && !isMissing }
 }
 
 private extension ListModel {
