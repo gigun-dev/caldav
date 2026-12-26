@@ -109,6 +109,9 @@ extension TaskDocument {
 		if group == .schedule { setAlarms(values.filter { $0.contains("\n") }.map { $0.components(separatedBy: "\n").map { Line($0) } }) }
 		if let other { addTimeZones(from: other, usedBy: lines) }
 		// 残した後にサーバーの内容が変わり、時間帯の定義がなくなっていることがある。
-		for due in lines.compactMap({ Due($0, device: .gmt) }) where due.hasTime && !due.timeZone.isUTC { addTimeZone(due.timeZone, around: due.date) }
+		for line in lines {
+			guard let due = Due(line, device: .gmt), line.timeZoneID == due.timeZone.identifier else { continue }
+			addTimeZone(due.timeZone, around: due.date)
+		}
 	}
 }

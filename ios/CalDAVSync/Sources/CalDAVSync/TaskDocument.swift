@@ -11,6 +11,8 @@ public struct TaskDocument: Sendable {
 		var raw: String
 		/// 折り返しを戻した行。比較と読み取りに使う。
 		var logical: String
+		/// 名前だけでは分からない時間帯を、文書の VTIMEZONE から決めたもの。
+		var timeZone: TimeZone?
 
 		init(raw: String, logical: String) {
 			self.raw = raw
@@ -43,6 +45,9 @@ public struct TaskDocument: Sendable {
 			}
 			return parts.dropFirst().first { $0.uppercased().hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) }
 		}
+
+		/// 空白や「:」を含む名前は、引用符で囲んである。
+		var timeZoneID: String? { parameter("TZID")?.trimmingCharacters(in: ["\""]) }
 
 		/// RFC 5545 §3.1: 1 行は改行を除いて 75 オクテットまで。文字の途中では折らない。
 		private static func fold(_ line: String) -> String {
@@ -85,6 +90,8 @@ public struct TaskDocument: Sendable {
 			}
 		}
 		self.init(lines: lines)
+		let zones = definedTimeZones(now: .now)
+		if !zones.isEmpty { for i in self.lines.indices { self.lines[i].timeZone = self.lines[i].timeZoneID.flatMap { zones[$0] } } }
 	}
 
 	/// 改行は必ず CRLF。XML の読み取りは CRLF を LF に変えるので、受け取り方で全文が変わらないように揃える。
@@ -184,14 +191,14 @@ public struct TaskDocument: Sendable {
 
 	// MARK: 時間帯
 
-	private func timeZones() -> [String: [Line]] {
+	func timeZones() -> [String: [Line]] {
 		var zones: [String: [Line]] = [:], current: [Line] = []
 		for line in lines {
 			if line.logical.uppercased() == "BEGIN:VTIMEZONE" { current = [line]; continue }
 			guard !current.isEmpty else { continue }
 			current.append(line)
 			if line.logical.uppercased() == "END:VTIMEZONE" {
-				if let id = current.first(where: { $0.name == "TZID" })?.value { zones[id] = current }
+				if let id = current.first(where: { $0.name == "TZID" })?.value { zones[Self.unescape(id)] = current }
 				current = []
 			}
 		}
@@ -209,7 +216,7 @@ public struct TaskDocument: Sendable {
 	mutating func addTimeZones(from other: TaskDocument, usedBy added: [Line]) {
 		let mine = timeZones(), theirs = other.timeZones()
 		for (id, zone) in theirs.sorted(by: { $0.key < $1.key }) where mine[id] == nil {
-			guard added.contains(where: { $0.logical.contains("TZID=\(id)") || $0.logical.contains("TZID=\"\(id)\"") }),
+			guard added.contains(where: { $0.timeZoneID == id }),
 				let begin = lines.firstIndex(where: { $0.logical.uppercased() == "BEGIN:\(kind)" }) else { continue }
 			lines.insert(contentsOf: zone, at: begin)
 		}

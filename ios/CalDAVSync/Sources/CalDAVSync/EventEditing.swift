@@ -152,7 +152,7 @@ private struct EventParts {
 		var document = TaskDocument(lines: lines)
 		for due in events.flatMap({ $0.taskLines(["DTSTART", "DTEND"]) }).compactMap({ Due($0, device: device) }) where due.hasTime && !due.timeZone.isUTC {
 			// 届いた文書の知らない名前や、時間帯のない日時に、使わない定義を足さない。
-			if lines.contains(where: { $0.parameter("TZID") == due.timeZone.identifier }) { document.addTimeZone(due.timeZone, around: due.date) }
+			if lines.contains(where: { $0.timeZoneID == due.timeZone.identifier }) { document.addTimeZone(due.timeZone, around: due.date) }
 		}
 		return document.text
 	}
@@ -167,7 +167,7 @@ private struct EventParts {
 	/// 元の予定の開始と同じ書き方の日時。書き方が違うと、どの回のことか分からないクライアントがある。
 	private func line(_ name: String, at date: Date) -> Line? {
 		guard let master, let line = events[master].taskLines(["DTSTART"]).first, let start = Due(line, device: device) else { return nil }
-		return Line(name + line.logical.dropFirst(line.name.count)).replacingValue(start.value(at: date, utc: line.value.hasSuffix("Z")))
+		return line.renamed(name).replacingValue(start.value(at: date, utc: line.value.hasSuffix("Z")))
 	}
 
 	/// 期間(PERIOD)で足した回など、読めない日時を含む行は nil。
