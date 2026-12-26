@@ -45,3 +45,4 @@ x 2026-12-26 2026-12-25 予定を同期して日の画面に出す(繰り返し�
 x 2026-12-26 2026-12-25 月の画面(詳細の見せ方)を作る +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md dep:0088 by:claude id:0089
 x 2026-12-26 2026-12-25 予定を作る・直す・消す画面を作る(繰り返しはこの予定のみと今後の両方) +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md dep:0088 by:claude id:0090
 x 2026-12-26 2026-12-25 日の画面で予定を長押しして作る・動かす・長さを変える +ios-client @unattended see:docs/modeling/20-ios-client-calendar.md dep:0090 by:claude id:0091
+x 2026-12-26 2026-12-25 続けて書くとき、改行の直後の文字が失われることがあるのを調べて直す(PC の負荷が高いときの UI テストで 1 回だけ発生。Alpha の後の Bravo と Charlie が消え、編集が終わった) +ios-client @unattended see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0092

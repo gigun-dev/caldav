@@ -64,6 +64,15 @@ final class TasksUITests: XCTestCase {
 		try await expectServer(["Alpha", "Bravo"])
 	}
 
+	func test一気に書いても文字を失わない() async throws {
+		add.tap()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		let titles = (1 ... 6).map { "Item\($0)abcdefgh" }
+		app.typeText(titles.joined(separator: "\n"))
+		done.tap()
+		try await expectServer(titles)
+	}
+
 	func test途中の行で改行するとすぐ下に挟む() async throws {
 		write("Alpha", "Charlie")
 		row("Alpha").tap()

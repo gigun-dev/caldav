@@ -123,6 +123,51 @@ private final class Pause: Sendable {
 		#expect(model.focused == .title(second))
 	}
 
+	/// 前の行の入力欄に、1 文字ずつ届いた形。
+	private func keep(typing text: String, in href: String, before: String, after: String = "") {
+		for end in text.indices { model[title: href] = before + text[...end] + after }
+	}
+
+	@Test func `入力欄が移る前に前の行へ届いた文字は、次の行の題名になる`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A")
+		let first = try #require(model.editing).href
+		keep(typing: "\nBravo\nCh", in: first, before: "A")
+		#expect(model.rows.count == 3 && model.editing?.title == "Ch")
+		// 入力欄が移ると、前の行は元の題名に戻り、続きは次の行に届く。
+		model[title: first] = "A"
+		try type("Charlie")
+		model[title: first] = "A\nBravo\nCh"
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["A", "Bravo", "Charlie"])
+		#expect(model.rows.map(\.title) == ["A", "Bravo", "Charlie"])
+	}
+
+	@Test func `入力欄が移る前でも、消した文字は残さず、空の行の改行で終わる`() async throws {
+		await model.load()
+		model.addAtEnd(); try type("A")
+		let first = try #require(model.editing).href
+		keep(typing: "\nBx", in: first, before: "A")
+		model[title: first] = "A\nB"
+		#expect(model.editing?.title == "B")
+		keep(typing: "\n\n", in: first, before: "A\nB")
+		#expect(model.editing == nil)
+		keep(typing: "C", in: first, before: "A\nB\n\n")
+		await settle()
+		#expect(try await titles() == ["A", "B"])
+	}
+
+	@Test func `題名の途中で改行した後に届いた文字も、次の行の題名になる`() async throws {
+		try await receive("a.ics", "SUMMARY:Alpha")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		keep(typing: "\nBravo", in: list + "a.ics", before: "Al", after: "pha")
+		model.focus(nil)
+		await settle()
+		#expect(try await titles() == ["Alpha", "Bravo"])
+	}
+
 	@Test func `途中の行で改行すると、題名を分けずにすぐ下へ挟む`() async throws {
 		await model.load()
 		model.addAtEnd(); try type("A\n"); try type("C\n"); model.focus(nil)
