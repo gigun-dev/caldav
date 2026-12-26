@@ -238,4 +238,77 @@ final class TasksUITests: XCTestCase {
 		app.buttons["キャンセル"].firstMatch.tap()
 		XCTAssert(app.navigationBars["詳細"].waitForNonExistence(timeout: 5))
 	}
+
+	private func waitForText(of title: String, _ parts: [String], line: UInt = #line) async throws {
+		var text = ""
+		for _ in 0 ..< 50 where !parts.allSatisfy(text.contains) {
+			text = try await server.text(of: title) ?? ""
+			try await Task.sleep(for: .milliseconds(200))
+		}
+		for part in parts { XCTAssert(text.contains(part), "\(part)\n\(text)", line: line) }
+	}
+
+	func testカスタムの繰り返しを選んで保存する() async throws {
+		write("Alpha")
+		openDetails(of: "Alpha")
+		turn("日付")
+		app.swipeUp()
+		choose("カスタム", for: "繰り返し")
+		app.buttons["毎日"].firstMatch.tap()
+		XCTAssert(app.navigationBars["カスタム"].waitForExistence(timeout: 5))
+		XCTAssert(app.staticTexts["毎日ある予定です。"].exists)
+		choose("毎月", for: "繰り返しの単位")
+		// 期日の日にちだけの「毎月」は、選択肢の「毎月」と同じ形。それでも編集の画面は閉じない。
+		XCTAssert(app.staticTexts["毎月ある予定です。"].waitForExistence(timeout: 3))
+		app.buttons["週と曜日..."].firstMatch.tap()
+		app.pickerWheels.element(boundBy: 0).adjust(toPickerWheelValue: "最終")
+		app.pickerWheels.element(boundBy: 1).adjust(toPickerWheelValue: "平日")
+		let interval = app.textFields["繰り返しの間隔"].firstMatch
+		interval.tap()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+		interval.typeText("2")
+		XCTAssert(app.staticTexts["2か月ごとの最後の平日にある予定です。"].waitForExistence(timeout: 3))
+		app.navigationBars["カスタム"].buttons["完了"].tap()
+		XCTAssert(app.buttons["2か月ごとの最後の平日"].waitForExistence(timeout: 5))
+		app.buttons["保存"].firstMatch.tap()
+		try await waitForText(of: "Alpha", ["RRULE:FREQ=MONTHLY;INTERVAL=2;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR\r\n"])
+	}
+
+	func test時間帯を変えると時計の数字はそのまま残る() async throws {
+		write("Alpha")
+		openDetails(of: "Alpha")
+		turn("時刻")
+		XCTAssert(app.pickerWheels.firstMatch.waitForExistence(timeout: 3))
+		let time = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]+:00'")).firstMatch.label
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH '時間帯'")).firstMatch.tap()
+		let field = app.searchFields.firstMatch
+		XCTAssert(field.waitForExistence(timeout: 5))
+		field.tap()
+		field.typeText("honolulu")
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'ホノルル'")).firstMatch.tap()
+		XCTAssert(app.staticTexts[time + " GMT-10"].waitForExistence(timeout: 5))
+		app.buttons["保存"].firstMatch.tap()
+		let hour = time.prefix { $0 != ":" }
+		try await waitForText(of: "Alpha", ["DUE;TZID=Pacific/Honolulu:", "T\(hour.count == 1 ? "0" : "")\(hour)0000\r\n", "BEGIN:VTIMEZONE"])
+	}
+
+	func test詳細で別のリストへ移す() async throws {
+		try await server.addWorkList()
+		addTeardownBlock { [server] in try await server.removeWorkList() }
+		// リストの一覧は、同期したときに変わる。
+		app.terminate()
+		app.launchQuietly()
+		openList()
+		write("Alpha", "Bravo")
+		try await expectServer(["Alpha", "Bravo"])
+		openDetails(of: "Alpha")
+		app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'リスト'")).firstMatch.tap()
+		app.buttons["Work"].firstMatch.tap()
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(row("Alpha").waitForNonExistence(timeout: 5))
+		try await expectServer(["Bravo"])
+		let texts = try await server.workTexts()
+		XCTAssertEqual(texts.count, 1)
+		XCTAssert(texts.first?.contains("SUMMARY:Alpha\r\n") == true)
+	}
 }

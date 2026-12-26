@@ -5,22 +5,27 @@ import SwiftUI
 struct TaskDetailView: View {
 	private enum Picker { case date, time }
 
-	let listName: String
-	let tint: Color
 	private let original: TaskDetails
-	private let save: (TaskDetails) -> Void
+	private let originalList: TaskList
+	private let lists: [TaskList]
+	private let save: (TaskDetails, TaskList) -> Void
+	@State private var list: TaskList
 	@State private var details: TaskDetails
 	/// 開いている選択欄。同時に開くのは 1 つだけ。
 	@State private var picker: Picker?
 	@State private var asksToDiscard = false
 	@Environment(\.dismiss) private var dismiss
 
-	init(row: TaskRow, list: TaskList, save: @escaping (TaskDetails) -> Void) {
-		(original, self.save, listName, tint) = (row.details, save, list.name, list.tint)
+	/// `lists` は、移す先に選べるリスト。
+	init(row: TaskRow, list: TaskList, lists: [TaskList], save: @escaping (TaskDetails, TaskList) -> Void) {
+		(original, originalList, self.lists, self.save) = (row.details, list, lists, save)
 		_details = State(initialValue: row.details)
+		_list = State(initialValue: list)
 	}
 
-	private var hasChanges: Bool { details != original }
+	private var hasChanges: Bool { details != original || list.href != originalList.href }
+	/// 期日を決めた時間帯。日付と時刻は、この時間帯で見せる。
+	private var timeZone: TimeZone { details.due?.timeZone ?? .current }
 
 	var body: some View {
 		NavigationStack {
@@ -32,8 +37,10 @@ struct TaskDetailView: View {
 				.listRowSeparator(.hidden)
 				schedule.disabled(!details.canEditSchedule).environment(\.calendar, .init(identifier: .gregorian))
 				Section("整理") {
-					LabeledContent { Text(listName) } label: {
-						IconRow("リスト", "list.bullet.circle.fill", color: tint).imageScale(.large)
+					NavigationLink {
+						TaskListPicker(lists: lists, selected: $list)
+					} label: {
+						LabeledContent { Text(list.name) } label: { IconRow("リスト", "list.bullet.circle.fill", color: list.tint).imageScale(.large) }
 					}
 				}
 				.listSectionSpacing(8)
@@ -57,7 +64,7 @@ struct TaskDetailView: View {
 				}
 				ToolbarItem(placement: .confirmationAction) {
 					Button("保存", systemImage: "checkmark") {
-						if hasChanges { save(details) }
+						if hasChanges { save(details, list) }
 						dismiss()
 					}
 					.disabled(details.hasBlankTitle)
@@ -69,19 +76,27 @@ struct TaskDetailView: View {
 
 	@ViewBuilder private var schedule: some View {
 		Section {
-			header("日付", "calendar", details.due?.dayText(now: .now), .date, isOn: hasDate)
+			header("日付", "calendar", details.due?.ownDayText(now: .now), .date, isOn: hasDate)
 			if picker == .date, details.due != nil {
-				DatePicker("日付", selection: day, displayedComponents: .date).datePickerStyle(.graphical)
+				DatePicker("日付", selection: day, displayedComponents: .date).datePickerStyle(.graphical).environment(\.timeZone, timeZone)
 			}
-			header("時刻", "clock", details.due?.timeText(), .time, isOn: hasTime)
-			if picker == .time, details.due?.hasTime == true { TimeWheel(date: day) }
+			header("時刻", "clock", details.due?.ownTimeText(), .time, isOn: hasTime)
+			if picker == .time, let due = details.due, due.hasTime {
+				TimeWheel(date: day, timeZone: timeZone)
+				NavigationLink {
+					TimeZonePicker(selected: timeZone, date: due.date) { details.setTimeZone($0) }
+				} label: {
+					LabeledContent { Text(TimeZoneChoice(timeZone, at: due.date).city) } label: { IconRow("時間帯", "globe") }
+				}
+			}
 		} header: { Text("日付と時刻") } footer: {
 			if !details.canEditSchedule { Text("回ごとに内容を変えた繰り返しなので、日付と時刻はここでは変えられません。") }
 		}
 		.listSectionSpacing(details.due == nil ? 20 : 8)
 		if details.due != nil {
 			Section {
-				RepeatFields(rule: $details.rule, original: original.rule, start: details.due?.date ?? .now, presets: RepeatRule.Preset.allCases, showsIcons: true)
+				RepeatFields(rule: $details.rule, original: original.rule, start: details.due?.date ?? .now, timeZone: timeZone,
+					presets: RepeatRule.Preset.allCases, isReminder: true)
 			}
 		}
 	}

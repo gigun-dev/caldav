@@ -3,6 +3,7 @@ import SwiftUI
 /// SwiftUI の DatePicker は分の刻みを選べない。
 struct TimeWheel: UIViewRepresentable {
 	@Binding var date: Date
+	var timeZone = TimeZone.current
 
 	func makeUIView(context: Context) -> UIDatePicker {
 		let picker = UIDatePicker()
@@ -18,6 +19,7 @@ struct TimeWheel: UIViewRepresentable {
 	}
 
 	func updateUIView(_ picker: UIDatePicker, context: Context) {
+		if picker.timeZone != timeZone { picker.timeZone = timeZone }
 		context.coordinator.date = $date
 		if picker.date != date { picker.date = date }
 	}

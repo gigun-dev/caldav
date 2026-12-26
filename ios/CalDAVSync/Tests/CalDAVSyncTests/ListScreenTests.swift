@@ -208,7 +208,7 @@ private final class Pause: Sendable {
 		details.priority = .high
 		details.due = Due(day: now)
 		try await receive("a", "SUMMARY:Alpha-server", etag: "2")
-		model.save(details, for: opened)
+		model.save(details, for: opened, in: list)
 		#expect(model.rows.first?.priority == .high)
 		await settle()
 		let row = try #require(model.rows.first)

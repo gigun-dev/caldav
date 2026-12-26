@@ -36,9 +36,23 @@ public struct TaskDetails: Equatable, Sendable {
 		due = Due(date: date, hasTime: true, timeZone: device)
 	}
 
+	/// 日付は、画面に出ていたもの(期日の時間帯での日付)を残す。
 	public mutating func removeTime(device: TimeZone = .current) {
 		guard let due else { return }
-		self.due = Due(day: due.date, device: device)
+		move(to: Due(day: due.date.keepingClock(from: due.timeZone, to: device), device: device))
+	}
+
+	/// 時計の数字はそのままで、どこの時刻かだけを変える。純正と同じ。
+	public mutating func setTimeZone(_ zone: TimeZone) {
+		guard let due, due.hasTime else { return }
+		move(to: Due(date: due.date.keepingClock(from: due.timeZone, to: zone), hasTime: true, timeZone: zone))
+	}
+
+	/// 終わりも同じだけ動かす。そのままだと、時差の分だけ早く終わり、最後の回が消えることがある。
+	private mutating func move(to new: Due) {
+		let (old, end) = (due, rule?.end)
+		due = new
+		if let old, case .on(let date) = end { rule?.end = .on(date.keepingClock(from: old.timeZone, to: new.timeZone)) }
 	}
 }
 
@@ -192,7 +206,7 @@ public struct RepeatRule: Equatable, Sendable {
 		return RepeatRule(parts: parts, end: end)
 	}
 
-	private init(parts: [String], end: End) { (self.parts, self.end) = (parts, end) }
+	init(parts: [String], end: End) { (self.parts, self.end) = (parts, end) }
 
 	var names: Set<String> { Set(parts.map { String($0.prefix { $0 != "=" }) }) }
 
@@ -300,6 +314,14 @@ extension TaskDocument {
 }
 
 // MARK: - 日時の書き方
+
+extension Date {
+	/// 別の時間帯で、時計に同じ数字が出る瞬間。
+	func keepingClock(from old: TimeZone, to new: TimeZone) -> Date {
+		let clock = Calendar.gregorian(old).dateComponents([.year, .month, .day, .hour, .minute, .second], from: self)
+		return Calendar.gregorian(new).date(from: clock) ?? self
+	}
+}
 
 extension Calendar {
 	static func gregorian(_ zone: TimeZone) -> Calendar {

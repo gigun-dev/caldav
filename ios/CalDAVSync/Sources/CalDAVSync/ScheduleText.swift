@@ -16,14 +16,25 @@ extension Due {
 		var text = dayText(now: now, device: device)
 		guard let time = timeText(device: device) else { return text }
 		text += " " + time
-		let offset = timeZone.secondsFromGMT(for: date)
-		if offset != device.secondsFromGMT(for: date) {
-			let minutes = abs(offset) / 60
-			let shift = minutes == 0 ? "" : (offset < 0 ? "-" : "+") + "\(minutes / 60)" + (minutes % 60 == 0 ? "" : ":" + padded(minutes % 60, 2))
-			text += "（\(Self.time(date, timeZone)) GMT\(shift)）"
-		}
+		if isAway(from: device) { text += "（\(Self.time(date, timeZone)) \(offsetText)）" }
 		return text
 	}
+
+	/// 詳細画面の日付。端末と時差のある時間帯で決めた期日は、その時間帯の日付で出す。
+	public func ownDayText(now: Date, device: TimeZone = .current) -> String {
+		guard isAway(from: device) else { return dayText(now: now, device: device) }
+		let c = Calendar.gregorian(timeZone).dateComponents([.year, .month, .day, .weekday], from: date)
+		return "\(c.year ?? 0)年\(c.month ?? 0)月\(c.day ?? 0)日 \(RepeatPattern.weekdayNames[(c.weekday ?? 1) - 1])"
+	}
+
+	/// 詳細画面の時刻。
+	public func ownTimeText(device: TimeZone = .current) -> String? {
+		isAway(from: device) ? Self.time(date, timeZone) + " " + offsetText : timeText(device: device)
+	}
+
+	private func isAway(from device: TimeZone) -> Bool { hasTime && timeZone.secondsFromGMT(for: date) != device.secondsFromGMT(for: date) }
+
+	private var offsetText: String { timeZone.offsetText(at: date) }
 
 	private static func time(_ date: Date, _ zone: TimeZone) -> String {
 		let c = Calendar.gregorian(zone).dateComponents([.hour, .minute], from: date)
@@ -53,39 +64,44 @@ extension RepeatRule {
 		case .weekends: return "週末"
 		default: break
 		}
-		let interval = self["INTERVAL"].flatMap { Int($0) } ?? 1
-		let units = ["DAILY": ("毎日", "日"), "WEEKLY": ("毎週", "週間"), "MONTHLY": ("毎月", "か月"), "YEARLY": ("毎年", "年")]
-		guard let (every, unit) = units[self["FREQ"] ?? ""] else { return "カスタム" }
-		let base = interval == 1 ? every : "\(interval)\(unit)ごと"
-		let extra = names.subtracting(["FREQ", "INTERVAL", "WKST"])
-		if extra.isEmpty { return base }
 		// 文にできない規則を途中まで書くと、違う日だと誤解させる。
-		guard let detail = detail(extra) else { return "カスタム" }
-		return base + (interval == 1 ? "" : "の") + detail
+		return RepeatPattern(self)?.text ?? "カスタム"
 	}
+}
 
-	private func detail(_ extra: Set<String>) -> String? {
-		let days = (self["BYDAY"] ?? "").split(separator: ",").map(String.init)
-		switch (self["FREQ"], extra) {
-		case ("WEEKLY", ["BYDAY"]):
-			let order = Self.weekdays.map(\.0)
-			let sorted = days.compactMap { order.firstIndex(of: $0) }.sorted()
-			return !days.isEmpty && sorted.count == days.count ? Self.list(sorted.map { Self.weekdays[$0].1 }) : nil
-		case ("MONTHLY", ["BYMONTHDAY"]):
-			let numbers = (self["BYMONTHDAY"] ?? "").split(separator: ",").map { Int($0) ?? 0 }
-			return !numbers.isEmpty && numbers.allSatisfy { $0 > 0 } ? Self.list(numbers.sorted().map { "\($0)日" }) : nil
-		case ("MONTHLY", ["BYDAY"]), ("MONTHLY", ["BYDAY", "BYSETPOS"]):
-			guard days.count == 1, extra.count == 1 || days[0].count == 2, let name = Self.weekdays.first(where: { days[0].hasSuffix($0.0) })?.1,
-				let ordinal = Int(self["BYSETPOS"] ?? String(days[0].dropLast(2))) else { return nil }
-			if ordinal == -1 { return "最後の\(name)" }
-			return ordinal > 0 ? "第\(ordinal)\(name)" : nil
-		default: return nil
+extension RepeatPattern {
+	public static let weekdayNames = ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"]
+
+	fileprivate var text: String {
+		let (every, step) = switch unit { case .daily: ("毎日", "日"); case .weekly: ("毎週", "週間"); case .monthly: ("毎月", "か月"); case .yearly: ("毎年", "年") }
+		let base = interval == 1 ? every : "\(interval)\(step)ごと"
+		let detail: String = switch unit {
+		case .daily: ""
+		case .weekly: Self.list(weekdays.sorted().map { Self.weekdayNames[$0] })
+		case .monthly: ordinal?.text ?? Self.list(monthDays.sorted().map { "\($0)日" })
+		case .yearly: Self.list(months.sorted().map { "\($0)月" }) + (ordinal.map { "の" + $0.text } ?? "")
 		}
+		return detail.isEmpty ? base : base + (interval == 1 ? "" : "の") + detail
 	}
 
-	private static let weekdays = [("SU", "日曜日"), ("MO", "月曜日"), ("TU", "火曜日"), ("WE", "水曜日"), ("TH", "木曜日"), ("FR", "金曜日"), ("SA", "土曜日")]
-
+	/// 純正は曜日と月を「, 」、日にちを「、」で区切る。読みやすいほうに揃える。
 	private static func list(_ items: [String]) -> String {
-		items.count < 2 ? items.joined() : items.dropLast().joined(separator: "、") + "および" + items[items.count - 1]
+		items.count < 2 ? items.joined() : items.dropLast().joined(separator: "、") + (items.count > 2 ? "、" : "") + "および" + items[items.count - 1]
+	}
+}
+
+extension RepeatPattern.DayKind {
+	public var name: String {
+		switch self { case .day: "日"; case .weekday: "平日"; case .weekend: "週末"; default: RepeatPattern.weekdayNames[rawValue] }
+	}
+}
+
+extension RepeatPattern.Ordinal {
+	/// 選択欄での名前。
+	public static func name(_ position: Int) -> String { position == -1 ? "最終" : "第\(position)" }
+
+	fileprivate var text: String {
+		if kind.isWeekday { return Self.name(position) + kind.name }
+		return (position == -1 ? "最後" : position == 1 ? "最初" : "\(position)番目") + "の" + kind.name
 	}
 }

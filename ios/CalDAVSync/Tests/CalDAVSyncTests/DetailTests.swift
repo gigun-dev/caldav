@@ -112,9 +112,14 @@ private extension TaskDocument {
 		("FREQ=WEEKLY;UNTIL=20260731T111300Z;BYDAY=SU,SA", .weekends, "週末"), ("FREQ=WEEKLY;INTERVAL=2", .biweekly, "2週間ごと"),
 		("FREQ=MONTHLY;INTERVAL=3", .every3Months, "3か月ごと"), ("FREQ=YEARLY;UNTIL=20291225", .yearly, "毎年"),
 		("FREQ=WEEKLY;INTERVAL=21;UNTIL=20261225;BYDAY=MO,FR", nil, "21週間ごとの月曜日および金曜日"),
-		("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=1", nil, "毎月第1金曜日"), ("FREQ=MONTHLY;BYDAY=-1SU", nil, "毎月最後の日曜日"),
-		("FREQ=MONTHLY;BYMONTHDAY=25,10,1", nil, "毎月1日、10日および25日"), ("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1", nil, "カスタム"),
-		("FREQ=YEARLY;BYMONTH=1,7", nil, "カスタム"), ("FREQ=HOURLY", nil, "カスタム"),
+		("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=1", nil, "毎月第1金曜日"), ("FREQ=MONTHLY;BYDAY=-1SU", nil, "毎月最終日曜日"),
+		("FREQ=MONTHLY;BYMONTHDAY=25,10,1", nil, "毎月1日、10日、および25日"), ("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1", nil, "毎月最初の平日"),
+		("FREQ=MONTHLY;INTERVAL=2;BYSETPOS=-1;BYDAY=SU,SA", nil, "2か月ごとの最後の週末"), ("FREQ=YEARLY;BYMONTH=1,7", nil, "毎年1月および7月"),
+		("FREQ=YEARLY;BYMONTH=1,12;BYDAY=1SU", nil, "毎年1月および12月の第1日曜日"), ("FREQ=MONTHLY;BYMONTH=1,12;BYSETPOS=-1;BYDAY=SU,SA", nil, "毎年1月および12月の最後の週末"),
+		// 年に 1 回しか来ないので、「それぞれの月の」とは書けない。
+		("FREQ=YEARLY;BYMONTH=1,12;BYSETPOS=-1;BYDAY=SU,SA", nil, "カスタム"), ("FREQ=YEARLY;BYDAY=1SU", nil, "カスタム"),
+		("FREQ=MONTHLY;BYMONTHDAY=-1", nil, "カスタム"), ("FREQ=MONTHLY;BYDAY=1MO,3MO", nil, "カスタム"), ("FREQ=DAILY;BYDAY=MO", nil, "カスタム"),
+		("FREQ=HOURLY", nil, "カスタム"),
 		("FREQ=WEEKLY;BYDAY=", nil, "カスタム"), ("FREQ=MONTHLY;BYMONTHDAY=1,foo", nil, "カスタム"), ("FREQ=MONTHLY;BYDAY=1FR;BYSETPOS=2", nil, "カスタム"),
 	] as [(String, RepeatRule.Preset?, String)])
 	func `純正と同じ選択肢と文にする`(_ value: String, _ preset: RepeatRule.Preset?, _ text: String) {
@@ -159,6 +164,80 @@ private extension TaskDocument {
 	@Test func `画面で選べない規則は、期日を動かしても残る`() {
 		let document = task("DUE;VALUE=DATE:20261225", "RRULE:FREQ=YEARLY;BYMONTH=1,7;COUNT=4").changed { $0.due?.date.addTimeInterval(86400) }
 		#expect(document.schedule == ["DTSTART;VALUE=DATE:20261226", "DUE;VALUE=DATE:20261226", "RRULE:FREQ=YEARLY;BYMONTH=1,7;COUNT=4"])
+	}
+}
+
+/// 期待する規則は、純正の画面で同じものを選んで送られたもの(2026-12-27、iOS 27.3)。
+@Suite struct RepeatPatternTests {
+	/// 2026-12-27 は日曜日。
+	private let start = RepeatPattern.Start(Date(timeIntervalSince1970: 1_798_300_800), timeZone: tokyo)
+
+	private func value(_ change: (inout RepeatPattern) -> Void) -> String? {
+		var pattern = RepeatPattern()
+		change(&pattern)
+		return pattern.rule(from: start, end: .never)?.value(for: Due(day: observed, device: tokyo))
+	}
+
+	@Test func `期日と同じ日だけなら規則に書かず、最後の 1 つは外せない`() {
+		#expect(value { $0.unit = .weekly; $0.toggle(weekday: 0, from: start) } == "FREQ=WEEKLY")
+		#expect(value { $0.unit = .weekly; $0.toggle(weekday: 1, from: start) } == "FREQ=WEEKLY;BYDAY=SU,MO")
+		#expect(value { $0.unit = .weekly; $0.toggle(weekday: 1, from: start); $0.toggle(weekday: 0, from: start) } == "FREQ=WEEKLY;BYDAY=MO")
+		#expect(value { $0.unit = .monthly; $0.interval = 2 } == "FREQ=MONTHLY;INTERVAL=2")
+	}
+
+	@Test func `選んだ日と月と、第 n 曜日を書く`() {
+		#expect(value { $0.unit = .monthly; $0.toggle(monthDay: 31, from: start); $0.toggle(monthDay: 2, from: start) } == "FREQ=MONTHLY;BYMONTHDAY=2,27,31")
+		#expect(value { $0.unit = .monthly; $0.ordinal = .init(-1, .weekend) } == "FREQ=MONTHLY;BYSETPOS=-1;BYDAY=SU,SA")
+		#expect(value { $0.unit = .yearly; $0.toggle(month: 1, from: start) } == "FREQ=YEARLY;BYMONTH=1,12")
+		#expect(value { $0.unit = .yearly; $0.toggle(month: 1, from: start); $0.ordinal = .init(1, .sunday) } == "FREQ=YEARLY;BYMONTH=1,12;BYDAY=1SU")
+		// 月を選んでいなくても、期日の月に絞る。絞らないと、年の最初の日曜日になる。
+		#expect(value { $0.unit = .yearly; $0.ordinal = .init(1, .sunday) } == "FREQ=YEARLY;BYMONTH=12;BYDAY=1SU")
+	}
+
+	@Test func `いくつもの月の週末は毎月の規則で書き、書けない間隔は断る`() {
+		func change(_ pattern: inout RepeatPattern) { pattern.unit = .yearly; pattern.toggle(month: 1, from: start); pattern.ordinal = .init(-1, .weekend) }
+		#expect(value(change) == "FREQ=MONTHLY;BYMONTH=1,12;BYSETPOS=-1;BYDAY=SU,SA")
+		#expect(value { change(&$0); $0.interval = 2 } == nil)
+		#expect(value { change(&$0); $0.interval = 2; $0.toggle(month: 1, from: start) } == "FREQ=YEARLY;INTERVAL=2;BYMONTH=12;BYSETPOS=-1;BYDAY=SU,SA")
+	}
+
+	@Test(arguments: [
+		"FREQ=DAILY;INTERVAL=3", "FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO;WKST=SU", "FREQ=MONTHLY;BYMONTHDAY=27", "FREQ=MONTHLY;BYDAY=-1FR", "FREQ=MONTHLY;BYSETPOS=2;BYDAY=MO,TU,WE,TH,FR",
+		"FREQ=YEARLY;INTERVAL=2;BYMONTH=3,4,5", "FREQ=YEARLY;BYMONTH=3;BYSETPOS=1;BYDAY=SU,MO,TU,WE,TH,FR,SA", "FREQ=MONTHLY;BYMONTH=1,12;BYSETPOS=-1;BYDAY=SU,SA",
+	])
+	func `読んだ規則を選び直さずに書くと、元と同じになる`(_ text: String) throws {
+		let pattern = try #require(RepeatPattern(RepeatRule(value: text, device: tokyo)))
+		#expect(pattern.rule(from: start, end: .never)?.value(for: Due(day: observed, device: tokyo)) == text)
+	}
+}
+
+@Suite struct DueTimeZoneTests {
+	@Test func `時間帯を変えても時計の数字は変わらず、通知と終わりは一緒に動く`() {
+		let document = task("DTSTART;TZID=Asia/Tokyo:20261225T170000", "DUE;TZID=Asia/Tokyo:20261225T170000", "RRULE:FREQ=DAILY;UNTIL=20261231T145959Z",
+			"BEGIN:VALARM", "TRIGGER;VALUE=DATE-TIME:20261225T080000Z", "END:VALARM").changed { $0.setTimeZone(newYork) }
+		#expect(document.schedule == ["DTSTART;TZID=America/New_York:20261225T170000", "DUE;TZID=America/New_York:20261225T170000", "RRULE:FREQ=DAILY;UNTIL=20270101T045959Z"])
+		#expect(document.triggers == ["20261225T220000Z"])
+		#expect(document.text.contains("BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"))
+	}
+
+	@Test func `他の時間帯の期日は、詳細画面ではその時間帯の日時で出し、時刻を外すとその日付が残る`() throws {
+		let document = task("DUE;TZID=America/New_York:20261225T200000", "RRULE:FREQ=DAILY;UNTIL=20270101T045959Z")
+		let due = try #require(document.details(device: tokyo).due)
+		#expect(due.ownDayText(now: observed, device: tokyo) == "2026年12月25日 金曜日")
+		#expect(due.ownTimeText(device: tokyo) == "20:00 GMT-5")
+		#expect(due.ownTimeText(device: newYork) == "20:00")
+		#expect(document.changed { $0.removeTime(device: tokyo) }.schedule == ["DTSTART;VALUE=DATE:20261225", "DUE;VALUE=DATE:20261225", "RRULE:FREQ=DAILY;UNTIL=20261231"])
+	}
+
+	@Test func `時間帯は、日本語と英語の都市名と呼び名で探せる`() throws {
+		let all = TimeZoneChoice.all(at: observed, locale: Locale(identifier: "ja_JP"))
+		func ids(_ query: String) -> [String] { all.filter { $0.matches(query) }.map(\.id) }
+		#expect(ids("ニューヨーク") == ["America/New_York"])
+		#expect(ids("new york") == ["America/New_York"])
+		#expect(ids("米国東部").contains("America/New_York"))
+		#expect(ids("イギリス").contains("Europe/London"))
+		#expect(all.first { $0.id == "America/New_York" }?.detail.contains("GMT-5") == true)
+		#expect(!all.contains { $0.city.isEmpty || $0.city.contains("不明") })
 	}
 }
 
@@ -234,5 +313,129 @@ private extension TaskDocument {
 		let merged = merge(base: base, local: text("20261226T080000Z", alarm("20261226T080000Z")), remote: text("20261225T080000Z", alarm("20261225T080000Z", "ACKNOWLEDGED:20261225T080100Z")))
 		#expect(merged.alternatives.isEmpty)
 		#expect(TaskDocument(merged.text ?? "").triggers == ["20261226T080000Z"])
+	}
+}
+
+/// 詳細画面でリストを選び直したとき。
+@Suite struct MovingListTests {
+	private let work = home + "work/", href = list + "a.ics"
+	private let server = FakeServer(), store: TaskStore, sync: AccountSync
+
+	init() async throws {
+		store = try TaskStore(path: ":memory:")
+		sync = AccountSync(store: store, transport: FakeTransport(server: server), home: home)
+		server.state.withLock { $0.lists[home + "work/"] = "Work" }
+		server.put(list + "a.ics", ics("a", "SUMMARY:Alpha", "X-APPLE-SORT-ORDER:3", "X-KEEP:1", "BEGIN:VALARM", "UID:m", "X-WR-ALARMUID:m", "TRIGGER:PT0S", "END:VALARM"))
+		#expect(try await sync.sync() == .finished)
+	}
+
+	private func moveRenaming(to title: String, base: String? = nil) async throws {
+		let base = if let base { base } else { try #require(try await store.item(href)?.current) }
+		var document = TaskDocument(base)
+		document.setTitle(title, now: observed)
+		try await store.commit(document.text, base: base, href: href, movingTo: work)
+	}
+
+	private func moved() async throws -> StoredItem {
+		let items = try await store.items(in: work)
+		#expect(items.count == 1)
+		return try #require(items.first)
+	}
+
+	@Test func `新しい番号で移した先に作り、元を消す`() async throws {
+		try await moveRenaming(to: "Bravo")
+		#expect(try await store.items(in: list).isEmpty)
+		#expect(try await sync.sync() == .finished)
+		#expect(server.text(href) == nil)
+		let item = try await moved(), text = try #require(server.text(item.href)), document = TaskDocument(text)
+		#expect(item.href == work + document.uid + ".ics" && document.uid != "a")
+		#expect(document.title == "Bravo" && text.contains("X-KEEP:1") && !text.contains("SORT-ORDER"))
+		let ids = document.alarms[0].filter { ["UID", "X-WR-ALARMUID"].contains($0.name) }.map(\.value)
+		#expect(ids.count == 2 && Set(ids).count == 1 && ids[0] != "m")
+	}
+
+	@Test func `移した先を作ってから、元を消す`() async throws {
+		try await moveRenaming(to: "Bravo")
+		#expect(try await sync.sync() == .finished)
+		#expect(server.state.withLock { $0.requests.map(\.method).filter { ["PUT", "DELETE"].contains($0) } } == ["PUT", "DELETE"])
+	}
+
+	@Test(arguments: [403, 503]) func `移した先に作れない間は、サーバーの元の項目を消さない`(_ status: Int) async throws {
+		server.onRequest { $0.method == "PUT" ? .status(status) : .none }
+		try await moveRenaming(to: "Bravo")
+		_ = try await sync.sync()
+		_ = try await sync.sync()
+		#expect(server.text(href) != nil && server.requests("DELETE").isEmpty)
+		#expect(TaskDocument(try await moved().current!).title == "Bravo")
+		// 作れるようになったら、元も消える。断られたものは、編集し直すと送る。
+		server.onRequest { _ in .none }
+		let item = try await moved()
+		_ = try await store.commit(item.current!.replacing("Bravo", with: "Charlie"), base: item.current!, href: item.href, in: work)
+		#expect(try await sync.sync() == .finished)
+		#expect(server.text(href) == nil && server.text(item.href)?.contains("SUMMARY:Charlie") == true)
+	}
+
+	@Test func `送る前にもう一度移しても、最後の移した先ができるまで元を消さない`() async throws {
+		try await moveRenaming(to: "Bravo")
+		let item = try await moved()
+		try await store.commit(item.current!, base: item.current!, href: item.href, movingTo: list)
+		server.onRequest { $0.method == "PUT" ? .status(503) : .none }
+		_ = try await sync.sync()
+		#expect(server.text(href) != nil)
+		server.onRequest { _ in .none }
+		#expect(try await sync.sync() == .finished)
+		#expect(server.text(href) == nil && server.requests("DELETE").count == 1)
+		#expect(try await store.items(in: list).count == 1)
+	}
+
+	@Test func `送る前に移した先を消したら、元も消える`() async throws {
+		try await moveRenaming(to: "Bravo")
+		let item = try await moved()
+		try await store.delete(item.href)
+		#expect(try await sync.sync() == .finished)
+		#expect(server.text(href) == nil && server.requests("PUT").isEmpty)
+	}
+
+	@Test func `開いている間に届いた変更も、選んでいない競合も、一緒に移る`() async throws {
+		let base = try #require(try await store.item(href)?.current)
+		server.put(href, ics("a", "SUMMARY:Server", "DESCRIPTION:memo"))
+		#expect(try await sync.sync() == .finished)
+		try await moveRenaming(to: "Bravo", base: base)
+		let item = try await moved()
+		#expect(TaskDocument(item.current!).title == "Bravo" && TaskDocument(item.current!).notes == "memo")
+		#expect(try await store.conflicts(for: item.href).map(\.summary) == [.title("Server")])
+		#expect(try await store.conflicts(for: href).isEmpty)
+		// 移した先で競合を片付けてから、さらに元のリストへ戻しても残る。
+		try await store.commit(item.current!, base: item.current!, href: item.href, movingTo: list)
+		let back = try #require(try await store.items(in: list).first)
+		#expect(try await store.conflicts(for: back.href).map(\.summary) == [.title("Server")])
+		#expect(try await store.items(in: work).isEmpty)
+	}
+
+	@Test func `まだ受け取っていない変更があれば、元のほうも消さずに残す`() async throws {
+		server.put(href, ics("a", "SUMMARY:Server"))
+		try await moveRenaming(to: "Bravo")
+		_ = try await sync.sync()
+		_ = try await sync.sync()
+		#expect(server.text(href)?.contains("SUMMARY:Server") == true)
+		#expect(TaskDocument(server.text(try await moved().href)!).title == "Bravo")
+	}
+
+	@Test func `開いている間に他の端末が消していても、書いた内容は移した先に残る`() async throws {
+		let base = try #require(try await store.item(href)?.current)
+		server.remove(href)
+		#expect(try await sync.sync() == .finished)
+		try await moveRenaming(to: "Bravo", base: base)
+		#expect(TaskDocument(try await moved().current!).title == "Bravo")
+		#expect(try await store.item(href) == nil)
+	}
+
+	@Test func `回ごとに変えた部品も、同じ新しい番号になる`() async throws {
+		server.put(href, ics("a", "SUMMARY:A", "DUE;VALUE=DATE:20261225", "RRULE:FREQ=DAILY", "END:VTODO", "BEGIN:VTODO", "UID:a", "RECURRENCE-ID;VALUE=DATE:20261226", "SUMMARY:B"))
+		#expect(try await sync.sync() == .finished)
+		let base = try #require(try await store.item(href)?.current)
+		try await store.commit(base, base: base, href: href, movingTo: work)
+		let text = try await moved().current!
+		#expect(!text.contains("UID:a\r\n") && text.components(separatedBy: "UID:" + TaskDocument(text).uid + "\r\n").count == 3)
 	}
 }

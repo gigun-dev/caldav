@@ -44,6 +44,26 @@ struct TestServer {
 		return nil
 	}
 
+	private let work = "/dav/calendars/u/work/"
+
+	/// 移す先にする、もう 1 つのリスト。
+	func addWorkList() async throws {
+		_ = try await send("MKCOL", work, headers: ["Content-Type": "application/xml"], body: """
+		<mkcol xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><set><prop><resourcetype><collection/><C:calendar/></resourcetype>\
+		<C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set><displayname>Work</displayname></prop></set></mkcol>
+		""")
+	}
+	/// 中身も消す。テスト用サーバーは、リストを消しても中身を覚えている。
+	func removeWorkList() async throws {
+		for path in try await paths(in: work) { _ = try await send("DELETE", path) }
+		_ = try await send("DELETE", work)
+	}
+	func workTexts() async throws -> [String] {
+		var texts: [String] = []
+		for path in try await paths(in: work) { texts.append(try await send("GET", path).1) }
+		return texts
+	}
+
 	/// 毎日の繰り返しで、期日は 3 日前。
 	func addOverdueDaily(_ title: String) async throws {
 		let day = Date(timeIntervalSinceNow: -3 * 86400).formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
