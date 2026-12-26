@@ -5,11 +5,6 @@ import UserNotifications
 /// 通知の予約と、押されたときの受け取り。仕様は docs/modeling/21。
 @Observable
 final class Notifier: NSObject {
-	/// 押された通知が指すもの。
-	struct Target: Equatable {
-		let kind: PlannedAlert.Kind, href: String, list: String, start: Date?
-	}
-
 	enum Setting {
 		static let tasks = "notifiesTasks", events = "notifiesEvents", allDay = "notifiesAllDay", allDayMinutes = "allDayMinutes"
 		static let usualMinutes = 9 * 60
@@ -19,14 +14,14 @@ final class Notifier: NSObject {
 	private(set) var isDenied = false
 	/// 書きかけの画面。入れ替わるときは、前の画面が後から閉じることがあるので、画面ごとに数える。
 	var editing: Set<UUID> = []
-	private var tapped: Target?
+	private var tapped: AlertTarget?
 	/// 押された通知。画面を移したら nil に戻す。書きかけを閉じるまでは渡さない。先に移ると、書いた内容が消える。
-	var opened: Target? {
+	var opened: AlertTarget? {
 		get { editing.isEmpty ? tapped : nil }
 		set { tapped = newValue }
 	}
 	/// 「実行済みにする」が押された。
-	@ObservationIgnored var complete: (Target) async -> Void = { _ in }
+	@ObservationIgnored var complete: (AlertTarget) async -> Void = { _ in }
 
 	@ObservationIgnored private var last: Task<Void, Never>?
 	/// アカウントを消した後の保存先。残った処理が後から呼んでも、もう予約しない。
@@ -81,11 +76,11 @@ final class Notifier: NSObject {
 		let wanted = Dictionary(plan.alerts.map { ($0.id, $0) }) { first, _ in first }
 		let pending = Set(await center.pendingNotificationRequests().map(\.identifier))
 		center.removePendingNotificationRequests(withIdentifiers: pending.subtracting(wanted.keys).sorted())
-		for alert in plan.alerts where !pending.contains(alert.id) { try? await center.add(alert.request(category: alert.kind == .task ? Self.category : "")) }
+		for alert in plan.alerts where !pending.contains(alert.id) { try? await center.add(alert.request(category: alert.canComplete ? Self.category : "")) }
 
 		// 済ませたか、期日を変えたリマインダーの通知を、通知センターに残さない。
 		let stale = await center.deliveredNotifications().map(\.request).filter { request in
-			guard let target = Target(request.content.userInfo), target.kind == .task else { return false }
+			guard let target = AlertTarget(request.content.userInfo), target.kind == .task else { return false }
 			return plan.openTasks[target.href].map { $0 != target.start } ?? true
 		}
 		center.removeDeliveredNotifications(withIdentifiers: stale.map(\.identifier))
@@ -99,7 +94,7 @@ extension Notifier: UNUserNotificationCenterDelegate {
 	}
 
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
-		let target = Target(response.notification.request.content.userInfo), action = response.actionIdentifier
+		let target = AlertTarget(response.notification.request.content.userInfo), action = response.actionIdentifier
 		Task { @MainActor in
 			if let target {
 				if action == Self.completeAction { await complete(target) } else if action == UNNotificationDefaultActionIdentifier { opened = target }
@@ -109,19 +104,11 @@ extension Notifier: UNUserNotificationCenterDelegate {
 	}
 }
 
-nonisolated private extension Notifier.Target {
-	init?(_ info: [AnyHashable: Any]) {
-		guard let kind = (info["kind"] as? String).flatMap(PlannedAlert.Kind.init), let href = info["href"] as? String, let list = info["list"] as? String else { return nil }
-		self.init(kind: kind, href: href, list: list, start: (info["start"] as? Double).map(Date.init(timeIntervalSinceReferenceDate:)))
-	}
-}
-
 private extension PlannedAlert {
 	func request(category: String) -> UNNotificationRequest {
 		let content = UNMutableNotificationContent()
 		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, .default, category, list)
-		content.userInfo = ["kind": kind.rawValue, "href": href, "list": list]
-		if let start { content.userInfo["start"] = start.timeIntervalSinceReferenceDate }
+		content.userInfo = info
 		var calendar = Calendar(identifier: .gregorian)
 		calendar.timeZone = .gmt
 		// 時間帯も渡す。渡さないと、移動した先の時間帯で同じ時刻に鳴る。

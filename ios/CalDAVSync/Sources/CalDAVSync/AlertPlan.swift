@@ -13,9 +13,31 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public let date: Date
 	/// 期日か、予定のその回の始まり。どの回の通知かを表す。期日のないリマインダーは nil。
 	public let start: Date?
+	/// 始まりが日付だけなら、その日付。0 時の瞬間は端末の時間帯で変わるので、通知にはこちらを持たせる。
+	public let day: String?
+	/// 通知から完了にできる。
+	public var canComplete = false
 
 	/// 中身が変われば変わる。予約済みのものと比べるだけで、足すものと消すものが決まる。
-	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", "\(Int(date.timeIntervalSince1970))", title, body].joined(separator: "\n") }
+	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", "\(Int(date.timeIntervalSince1970))", title, body, canComplete ? "" : "読み取り専用"].joined(separator: "\n") }
+
+	/// 通知に持たせる内容。`AlertTarget` で読む。
+	public var info: [String: Any] {
+		var info: [String: Any] = ["kind": kind.rawValue, "href": href, "list": list]
+		if let day { info["day"] = day } else if let start { info["start"] = start.timeIntervalSinceReferenceDate }
+		return info
+	}
+}
+
+/// 押された通知が指すもの。
+public struct AlertTarget: Equatable, Sendable {
+	public let kind: PlannedAlert.Kind, href: String, list: String, start: Date?
+
+	public init?(_ info: [AnyHashable: Any], device: TimeZone = .current) {
+		guard let kind = (info["kind"] as? String).flatMap(PlannedAlert.Kind.init), let href = info["href"] as? String, let list = info["list"] as? String else { return nil }
+		(self.kind, self.href, self.list) = (kind, href, list)
+		if let day = info["day"] as? String { start = Calendar.gregorian(device).date(iCalendar: day) } else { start = (info["start"] as? Double).map(Date.init(timeIntervalSinceReferenceDate:)) }
+	}
 }
 
 public struct AlertPlan: Sendable {
@@ -94,7 +116,7 @@ private struct TaskAlerts {
 		alarms = document.alarms.compactMap { Alarm($0, device: device) }
 	}
 
-	func alerts(href: String, list: String, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
+	func alerts(href: String, list: String, canComplete: Bool, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
 		var dates = Set(alarms.compactMap { $0.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)) })
 		if let due, !due.hasTime, let minutes = options.allDayMinutes {
 			// 0 時に分を足すと、夏時間の切り替わる日にずれる。
@@ -103,7 +125,7 @@ private struct TaskAlerts {
 		}
 		return dates.map { date in
 			let when = due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }
-			return PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [when, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), date: date, start: due?.date)
+			return PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [when, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), date: date, start: due?.date, day: due?.day, canComplete: canComplete)
 		}
 	}
 }
@@ -125,7 +147,10 @@ public actor AlertPlanner {
 		var plan = AlertPlan()
 		let tasks = try await tasks(device: device)
 		plan.openTasks = tasks.mapValues { $0.task.due?.date }
-		if options.tasks { plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, options: options, device: device) }.filter { $0.date > now } }
+		if options.tasks {
+			let writable = Set(try await store.lists().filter(\.isWritable).map(\.href))
+			plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, canComplete: writable.contains($1.list), options: options, device: device) }.filter { $0.date > now }
+		}
 		if options.events {
 			let events = try await library.events(hidden: [], device: device)
 			// 終わりのない繰り返しがあるので、近い所から探す。足りなければ、開かない間も鳴り続けるように 1 年先まで見る。

@@ -146,8 +146,8 @@ struct CalendarEvent: Sendable {
 		func alerts(_ version: Version, _ alarms: [Alarm], start: Date) -> [PlannedAlert] {
 			guard !version.isCancelled else { return [] }
 			return alarms.compactMap { $0.date(start: start, end: version.end(from: start), calendar: .gregorian(version.start.timeZone)) }.filter { $0 > span.start && $0 <= span.end }.map { date in
-				let when = Due(date: start, hasTime: version.start.hasTime, timeZone: device).text(now: date, device: device)
-				return PlannedAlert(kind: .event, href: href, list: list, title: version.title.isEmpty ? "予定" : version.title, body: [when, version.location].filter { !$0.isEmpty }.joined(separator: "\n"), date: date, start: start)
+				let first = Due(date: start, hasTime: version.start.hasTime, timeZone: device), when = first.text(now: date, device: device)
+				return PlannedAlert(kind: .event, href: href, list: list, title: version.title.isEmpty ? "予定" : version.title, body: [when, version.location].filter { !$0.isEmpty }.joined(separator: "\n"), date: date, start: start, day: first.day)
 			}
 		}
 		var found = changed.values.flatMap { alerts($0, $0.alarms, start: $0.start.date) }

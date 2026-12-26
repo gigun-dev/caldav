@@ -352,9 +352,9 @@ public actor TaskStore {
 		}
 	}
 
-	/// 通知から完了にする。`due` は、知らせた回の期日。その間に終わったか次の回へ進んでいたら、何もしない。
+	/// 通知から完了にする。`due` は、知らせた回の期日。その間に終わったか次の回へ進んでいたら、何もしない。書けないリストでも同じ。
 	public func complete(_ href: String, due: Date?, now: Date, device: TimeZone = .current) throws {
-		guard let text = try item(href)?.current else { return }
+		guard let item = try item(href), let text = item.current, try lists().first(where: { $0.href == item.list })?.isWritable == true else { return }
 		let document = TaskDocument(text)
 		guard !document.isClosed, (document.taskLines(["DUE"]).first ?? document.taskLines(["DTSTART"]).first).flatMap({ Due($0, device: device) })?.date == due else { return }
 		try complete(href, now: now)
