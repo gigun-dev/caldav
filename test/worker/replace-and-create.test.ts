@@ -49,14 +49,14 @@ async function setup(name: string) {
 	await save(old);
 
 	/** 読んだときの元の項目(old)を前提に、次の回へ進める。 */
-	const complete = async (db: D1Database = env.DB, recordUid = "r") => {
+	const complete = async (db: D1Database = env.DB, record = RECORD) => {
 		const collection = await load();
-		collection.recordChange(RECORD, "created");
+		collection.recordChange(record, "created");
 		collection.recordChange(MASTER, "modified");
 		await new D1CollectionUnitOfWork(db, async () => {}).replaceAndCreate(
 			owner, id,
 			{ resource: await todo(MASTER, "m", "Next"), bounds: NO_BOUNDS, expectedEtag: old.etag.hex },
-			{ resource: await todo(RECORD, recordUid, "Done"), bounds: NO_BOUNDS },
+			{ resource: await todo(record, record === RECORD ? "r" : record, "Done"), bounds: NO_BOUNDS },
 			collection,
 		);
 	};
@@ -67,6 +67,25 @@ async function setup(name: string) {
 	});
 	const deleted = async () => (await resources.listDeleted(owner)).map((d) => d.resource.uri as string);
 	return { complete, save, remove, state, deleted };
+}
+
+/** 最初の batch() だけ、meanwhile を済ませてから接続断にする。commit を呼べば、書いてから切れる。 */
+function failingOnce(meanwhile: (commit: () => Promise<unknown>) => Promise<void>): D1Database {
+	let failed = false;
+	return new Proxy(env.DB, {
+		get(target, key) {
+			if (key === "batch") {
+				return async (statements: D1PreparedStatement[]) => {
+					if (failed) return target.batch(statements);
+					failed = true;
+					await meanwhile(() => target.batch(statements));
+					throw new Error("D1_ERROR: Network connection lost.");
+				};
+			}
+			const value = Reflect.get(target, key, target) as unknown;
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
 }
 
 describe("D1CollectionUnitOfWork.replaceAndCreate", () => {
@@ -116,21 +135,29 @@ describe("D1CollectionUnitOfWork.replaceAndCreate", () => {
 		expect(await t.state()).toEqual(before);
 	});
 
+	it("書く前に接続が切れ、その間に同じ内容で相手が進めていたら、自分の書き込みと取り違えずに競合にする", async () => {
+		const t = await setup("twin");
+		const db = failingOnce(async () => {
+			await t.complete(env.DB, resourceUri("other.ics"));
+		});
+		await expect(t.complete(db)).rejects.toBeInstanceOf(ConcurrencyConflictError);
+		expect((await t.state()).items).toEqual([["master.ics", "Next"], ["other.ics", "Done"]]);
+	});
+
+	it("書いた後に接続が切れ、控えがすぐ消されても、成功にする", async () => {
+		const t = await setup("record-removed");
+		const db = failingOnce(async (commit) => {
+			await commit();
+			await t.remove(RECORD);
+		});
+		await t.complete(db);
+		expect((await t.state()).items).toEqual([["master.ics", "Next"]]);
+	});
+
 	it.each(["before", "after"] as const)("接続がコミットの%sに切れても、1度だけ書いて成功する", async (when) => {
 		const t = await setup(`lost-${when}`);
-		let calls = 0;
-		const db = new Proxy(env.DB, {
-			get(target, key) {
-				if (key === "batch") {
-					return async (statements: D1PreparedStatement[]) => {
-						if (calls++ > 0) return target.batch(statements);
-						if (when === "after") await target.batch(statements);
-						throw new Error("D1_ERROR: Network connection lost.");
-					};
-				}
-				const value = Reflect.get(target, key, target) as unknown;
-				return typeof value === "function" ? value.bind(target) : value;
-			},
+		const db = failingOnce(async (commit) => {
+			if (when === "after") await commit();
 		});
 		await t.complete(db);
 		const { items, counter } = await t.state();

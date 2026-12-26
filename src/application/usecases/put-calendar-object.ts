@@ -233,7 +233,7 @@ export interface ReplaceAndCreateInput {
 	collectionId: CollectionId;
 	/** 更新するリソース。いまの ETag が etag と一致しなければ、何も書かない。 */
 	replace: { resourceUri: string; ics: string; etag: string };
-	/** 同時に新しく作るリソース。既にあれば、何も書かない。 */
+	/** 同時に新しく作るリソース。既にあれば、何も書かない。URI と UID は毎回新しくする(ports の replaceAndCreate)。 */
 	create: { resourceUri: string; ics: string };
 }
 
