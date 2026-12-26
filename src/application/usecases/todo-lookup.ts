@@ -65,7 +65,10 @@ export async function lookupTodo(
 	const resource = await resourceRepo.findByUri(owner, collectionId, uri);
 	if (resource === null) return null;
 
-	const vtodo = resource.payload.todos()[0];
+	// 回ごとに内容を変えた VTODO(RECURRENCE-ID)がマスターより前に並ぶことがある(順序に意味は
+	// ない。§3.6)。先頭を取ると例外の回を完了・更新してしまうので、マスターを優先する。
+	const todos = resource.payload.todos();
+	const vtodo = todos.find((t) => t.raw.properties.every((p) => p.name !== "RECURRENCE-ID")) ?? todos[0];
 	if (vtodo === undefined) return null;
 
 	return { resource, resourceUri: uri, etag: resource.etag, vtodo };

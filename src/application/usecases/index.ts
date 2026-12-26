@@ -191,6 +191,7 @@ export {
 // 反復 VTODO 完了オーケストレーション(D4 モデル。E-1 スライス②-c。CompleteTodo/UpdateTodo 共通)
 export {
 	completeRecurringTodo,
+	RecurringCompletionUnsupportedError,
 	type CompleteRecurringTodoDeps,
 	type CompleteRecurringTodoArgs,
 	type CompleteRecurringTodoResult,

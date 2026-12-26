@@ -27,25 +27,13 @@
 // 完了させた occurrence の記録が消え、かつ次回の occurrence へ進んでしまっている(スキップ扱い)
 // という非可逆な事故になる。よって snapshot-first を必ず守る((a)→(b) の順序を変えない)。
 //
-// 【均一化した2 PUT モデル(2026-07-13 V8 本番実機実測で確定)】
-// 旧実装は advanceMasterToNextOccurrence が "exhausted" を返す(=前進先が無い)場合に
-// 「スナップショットを作らずマスターへ直接 applyCompletion して1 PUT のみ」という特別扱いを
-// していた。しかし本番実機(iOS 26.5・FREQ=DAILY;UNTIL・2 occurrence を最後まで完了)を見たところ、
-// **iOS は最終 occurrence でも必ずスナップショットを作り、マスターも次の生ステップへ前進させる**
-// ことが判明した(完了スナップショットが2件・マスター DTSTART/DUE が UNTIL 越えの次の日へ
-// 前進・RRULE 不変・STATUS:COMPLETED)。これを受けて、advanceMasterToNextOccurrence の契約を
-// 「常に次の生ステップへ前進し、境界を越えたかどうかは seriesEnded フラグで返す」に変更し
-// (vtodo-recurrence.ts 参照)、この関数は **常に2 PUT** を行うよう均一化した。
+// 【最後の回は1 PUT】次の回が無いときはスナップショットを作らず、マスターをその場で完了にする
+// (純正の実測。docs/modeling/19 §1)。日時も RRULE も VALARM も変えない。
+// 2026-07-13 に「最終回も常に2 PUT」へ均一化していたが、根拠にした記録はこのサーバー自身が
+// チャットから完了した項目を見たもので、純正の動きではなかった。
 //
-// STATUS の決定はこの関数の責務(advanceMasterToNextOccurrence 側から引き上げた — 同ファイルの
-// 責務分離コメント参照):
-//   - advance.kind === "advanced" && seriesEnded === false(継続): applyReopen
-//     (STATUS:NEEDS-ACTION に戻す — 次回まだ発生する)。
-//   - advance.kind === "advanced" && seriesEnded === true(最終回): applyCompletion
-//     (前進した DTSTART/DUE のまま STATUS を COMPLETED 系にする)。
-//   - advance.kind === "no-next-step"(病的ケースのみの例外): 前進を諦め、マスター自身へ
-//     その場 applyCompletion する(旧 "exhausted" 分岐の名残 — こちらは実機で踏まれる想定がない
-//     保険的フォールバックなので、稀なケースとして残す)。
+// 【断る場合は何も書かない】次の回へ進めると残りの回が失われるもの(RDATE、回ごとに内容を変えた
+// RECURRENCE-ID)は、PUT の前に RecurringCompletionUnsupportedError を投げる。
 // =============================================================================
 
 import { ICalendarObject, serialize, type Component } from "../../domain/ical";
@@ -58,8 +46,10 @@ import {
 	type NowStamp,
 } from "../../domain/ical/semantics";
 import { zoneResolverFor, type RecurrenceIterator } from "../../domain/ical/recurrence";
+import { isValidIanaZone } from "../../domain/ical/timezone";
 import type { CollectionId, PrincipalRef } from "../../domain/caldav";
 import { PutCalendarObject } from "./put-calendar-object";
+import { InvalidTimeZoneError } from "./create-todo";
 import type { LookedUpTodo } from "./todo-lookup";
 import type { Task } from "./task-dto";
 import { taskFromVTodo } from "./task-dto";
@@ -81,7 +71,34 @@ export interface CompleteRecurringTodoArgs {
 	 * フィールド更新が失われないようにするため)。
 	 */
 	readonly masterVtodo: Component;
+	/**
+	 * masterVtodo そのもの(同じオブジェクト)を含む VCALENDAR。保存する2リソースはこれを土台にする。
+	 * looked.resource から組まないのは、patch で増えた VTIMEZONE が落ちるため(終日 → 時刻付きの
+	 * 期日変更と完了を同時に行うと、TZID の定義が無い ICS になる)。
+	 */
+	readonly vcalendar: Component;
 	readonly now: NowStamp;
+	/**
+	 * 終日・floating の日時を解釈する IANA ゾーン。「終日の今日分はもう次の回にしない」の
+	 * 「今日」はこのゾーンで決まる。省略時は "UTC"(MCP の timeZone 省略時と同じ既存の規約。
+	 * サーバーは所有者のゾーンを保持していない)。TZID 付き・UTC の日時には影響しない。
+	 */
+	readonly timeZone?: string;
+}
+
+/**
+ * この繰り返しは完了にできない(次の回へ進めると残りの回が失われる、または次の回を決められない)。
+ * 投げた時点では何も書いていない。MCP では既存の catch-all がメッセージを isError で返す。
+ */
+export class RecurringCompletionUnsupportedError extends Error {
+	readonly kind = "RecurringCompletionUnsupportedError" as const;
+	constructor(
+		readonly todoId: string,
+		readonly reason: string,
+	) {
+		super(`cannot complete recurring todo "${todoId}": ${reason}; nothing was changed`);
+		this.name = "RecurringCompletionUnsupportedError";
+	}
 }
 
 export interface CompleteRecurringTodoResult {
@@ -104,6 +121,10 @@ export interface CompleteRecurringTodoResult {
  * PUT になり、PutCalendarObject の `INSERT ... ON CONFLICT(owner, collection_id, uri) DO
  * UPDATE` (repositories.ts) がそのまま upsert として吸収する(migrations/0001 の
  * `UNIQUE (owner, collection_id, uid)` 制約にも触れない — uid も URI も同じ値になるため)。
+ *
+ * ⚠️ 2026-12-26 確認: 上の「upsert として吸収する」は成り立っていない。スナップショットの PUT は
+ * must-not-exist なので、(a) 成功 → (b) 失敗のあとの再実行は (a) が「Resource already exists」で
+ * 失敗し、(b) まで進めない(fake repository で再現)。複製が増えないことだけは守られる。未修正。
  *
  * 【occurrence キーに DTSTART/DUE を使う判断】
  * このスナップショットは RECURRENCE-ID を持たない(buildCompletionSnapshot は UID を差し替える
@@ -145,84 +166,99 @@ async function deterministicSnapshotUid(masterVtodo: Component): Promise<string>
 }
 
 /**
- * 反復 VTODO(RRULE あり)の完了を D4 モデルで実行する。
+ * 反復 VTODO(RRULE あり)の完了を実行する(仕様は docs/modeling/19)。
  * CompleteTodo.execute / UpdateTodo.execute(status:"COMPLETED" 分岐)から呼ばれる。
+ * 返す task は今回完了にした項目: 次の回があれば完了スナップショット、最後の回ならマスター自身。
  */
 export async function completeRecurringTodo(
 	deps: CompleteRecurringTodoDeps,
 	args: CompleteRecurringTodoArgs,
 ): Promise<CompleteRecurringTodoResult> {
-	const { owner, collectionId, looked, masterVtodo, now } = args;
-	const vcalendar = looked.resource.payload.raw;
+	const { owner, collectionId, looked, masterVtodo, vcalendar, now } = args;
+
+	// 書く前に検証する(PUT の後で応答の整形が同じ値で失敗すると、完了したのにエラーが返る)。
+	const timeZone = args.timeZone ?? "UTC";
+	if (!isValidIanaZone(timeZone)) throw new InvalidTimeZoneError(timeZone);
+
+	/** 保存した(する)VCALENDAR から返り値の Task を作る。 */
+	const taskOf = (saved: Component): Task => {
+		const vtodo = ICalendarObject.fromComponent(saved).todos()[0];
+		if (vtodo === undefined) {
+			throw new Error("completeRecurringTodo: internal error — completed VTODO not found after round-trip");
+		}
+		return taskFromVTodo(vtodo);
+	};
+
+	// もう完了している(最後の回を完了した後など)ものは、何も書かずにいまの項目を返す(自作クライアント
+	// Recurrence.swift と同じ)。進めると、終わった繰り返しが未完了に戻る。断る判定より先に見るのは、
+	// 何も書かないなら失われる回も無いため。
+	if (masterVtodo.properties.find((p) => p.name === "STATUS")?.value.toUpperCase() === "COMPLETED") {
+		return { task: taskFromVTodo(looked.vtodo) };
+	}
+
+	const todoId = looked.vtodo.uid ?? "";
+	// 回ごとに内容を変えた VTODO が同じリソースにあるときは断る。マスターだけ進めると、変えた回の
+	// 内容がどの回にも当たらなくなる(docs/modeling/19 §3。純正はサーバーからも消してしまう)。
+	if (vcalendar.components.some((c) => c.name === "VTODO" && c.properties.some((p) => p.name === "RECURRENCE-ID"))) {
+		throw new RecurringCompletionUnsupportedError(todoId, "some of its occurrences were edited individually (RECURRENCE-ID)");
+	}
 
 	// zoneOf は「この PUT で保存する ICS 自身の VTIMEZONE」から組み立てる(occurrence-bounds.ts /
-	// calendar-query.ts と同じ規約 — PUT 時点の floating 解決は UTC 固定の確定設計)。
-	const zoneOf = zoneResolverFor(looked.resource.payload);
+	// calendar-query.ts と同じ規約)。
+	const zoneOf = zoneResolverFor(ICalendarObject.fromComponent(vcalendar));
 
-	// advance を先に評価する(no-next-step の病的ケースのみ前進処理そのものを諦めるため)。
-	const advance = advanceMasterToNextOccurrence(masterVtodo, deps.recurrenceIterator, zoneOf);
+	// advance を先に評価する(2 PUT か1 PUT か、断るかがここで決まる)。
+	const advance = advanceMasterToNextOccurrence(masterVtodo, deps.recurrenceIterator, {
+		zoneOf,
+		floatingTimeZone: timeZone,
+		nowMillis: now.unixSeconds * 1000,
+	});
+	if (advance.kind === "unsupported") {
+		throw new RecurringCompletionUnsupportedError(todoId, advance.reason);
+	}
 
-	// --- 常に2 PUT: snapshot-first の順序厳守(冒頭コメントの失敗モード分析どおり) -----------
-	// R-8: UID は決定的に導出する(上の deterministicSnapshotUid コメント参照 — 再試行時に
-	// 同一 URI への upsert として自然に吸収させるため、以前の crypto.randomUUID() から変更)。
+	/** 対象 VTODO だけを差し替えた VCALENDAR(VTIMEZONE 等は素通し)。 */
+	const withVtodo = (vtodo: Component): Component => ({
+		...vcalendar,
+		components: vcalendar.components.map((c) => (c === masterVtodo ? vtodo : c)),
+	});
+	/** 既存のマスターを上書きする。ETagConditionError 等は握りつぶさず呼び出し側へ伝える。 */
+	const putMaster = async (master: Component): Promise<void> => {
+		await deps.putCalendarObject.execute({
+			owner,
+			collectionId,
+			resourceUri: looked.resourceUri,
+			ics: serialize(master),
+			condition: { kind: "must-match", etag: looked.etag.hex },
+		});
+	};
+
+	// 最後の回: 単発の完了と同じ。スナップショットは作らない。
+	if (advance.kind === "last") {
+		const completed = withVtodo(stampUpdate(applyCompletion(masterVtodo, now), now));
+		await putMaster(completed);
+		return { task: taskOf(completed) };
+	}
+
+	// --- 次の回がある: snapshot-first の順序厳守(冒頭コメントの失敗モード分析どおり) ----------
+	// R-8: UID は決定的に導出する(上の deterministicSnapshotUid コメント参照)。
 	const snapshotUid = await deterministicSnapshotUid(masterVtodo);
-	const snapshot = buildCompletionSnapshot(
-		masterVtodo,
-		{ uid: snapshotUid, nextAlarmUid: () => crypto.randomUUID() },
-		now,
+	const snapshot = withVtodo(
+		buildCompletionSnapshot(masterVtodo, { uid: snapshotUid, nextAlarmUid: () => crypto.randomUUID() }, now),
 	);
 
-	// スナップショット用 VCALENDAR: 元 VCALENDAR.components のうち対象 VTODO だけを snapshot に
-	// 差し替えたもの(VTIMEZONE 等は素通しでコピー — TZID 付き DTSTART の解決に必須。他の
-	// UC と同じ「components 配列を map で差し替える」パターン)。
-	const snapshotComponents = vcalendar.components.map((c) => (c === looked.vtodo.raw ? snapshot : c));
-	const snapshotVcalendar: Component = { ...vcalendar, components: snapshotComponents };
-	const snapshotIcs = serialize(snapshotVcalendar);
-
-	// PUT (a): 新規リソース(must-not-exist)。失敗したらここで例外が伝播し、(b) は実行されない
-	// (=無変更のまま。冒頭コメントの「(a) 失敗 → 無変更で再実行回復」)。
+	// PUT (a): 新規リソース(must-not-exist)。失敗したらここで例外が伝播し、(b) は実行されない。
 	await deps.putCalendarObject.execute({
 		owner,
 		collectionId,
 		resourceUri: `${snapshotUid}.ics`,
-		ics: snapshotIcs,
+		ics: serialize(snapshot),
 		condition: { kind: "must-not-exist" },
 	});
 
-	// PUT (b): 既存リソース(マスター)を前進後の内容で更新。ETagConditionError 等はここで
-	// 握りつぶさずそのまま呼び出し側へ伝播させる(冒頭コメント「エラーは握りつぶさない」)。
-	//
-	// STATUS の決定(advanceMasterToNextOccurrence から引き上げた責務。ファイル冒頭コメント参照):
-	//   - "no-next-step"(病的ケースの保険): 前進を諦め、元のマスターへその場 applyCompletion。
-	//   - "advanced" && seriesEnded: 前進した DTSTART/DUE のまま STATUS を COMPLETED 系にする
-	//     (最終回。V8 実機実測どおり)。
-	//   - "advanced" && !seriesEnded: STATUS を NEEDS-ACTION に戻す(継続。次回がまだある)。
-	const patchedMaster: Component =
-		advance.kind === "no-next-step"
-			? applyCompletion(masterVtodo, now)
-			: advance.seriesEnded
-				? applyCompletion(advance.vtodo, now)
-				: applyReopen(advance.vtodo);
-	const advancedMaster = stampUpdate(patchedMaster, now);
-	const masterComponents = vcalendar.components.map((c) => (c === looked.vtodo.raw ? advancedMaster : c));
-	const masterVcalendar: Component = { ...vcalendar, components: masterComponents };
-	const masterIcs = serialize(masterVcalendar);
+	// PUT (b): マスターは次の回へ進め、未完了に戻す。
+	await putMaster(withVtodo(stampUpdate(applyReopen(advance.vtodo), now)));
 
-	await deps.putCalendarObject.execute({
-		owner,
-		collectionId,
-		resourceUri: looked.resourceUri,
-		ics: masterIcs,
-		condition: { kind: "must-match", etag: looked.etag.hex },
-	});
-
-	// 返す Task は「完了させたスナップショット」(呼び出し元は「今回完了させた occurrence」の
-	// 状態を知りたいはずなので、前進後のマスター=NEEDS-ACTION ではなく完了済みスナップショットを
-	// 返す — Fable 確定設計「返す Task=完了マスター/完了スナップショット」のとおり)。
-	const snapshotObj = ICalendarObject.fromComponent(snapshotVcalendar);
-	const snapshotVtodo = snapshotObj.todos().find((t) => t.uid === snapshotUid) ?? snapshotObj.todos()[0];
-	if (snapshotVtodo === undefined) {
-		throw new Error("completeRecurringTodo: internal error — completion snapshot VTODO not found after round-trip");
-	}
-	return { task: taskFromVTodo(snapshotVtodo) };
+	// 返すのは「今回完了にした回」= スナップショット(前進後のマスターは次の回で未完了)。
+	return { task: taskOf(snapshot) };
 }

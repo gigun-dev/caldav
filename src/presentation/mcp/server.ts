@@ -979,7 +979,8 @@ const updateTodoInputShape = {
 	timeZone: z.string().optional().describe(
 		'IANA タイムゾーン名(例 "Asia/Tokyo")。用途は2つ: (1)due を時刻付き("YYYY-MM-DDTHH:MM:SS")に' +
 			"変更するときの解釈ゾーン(そのときは必須・省略時エラー・暗黙 UTC フォールバックなし)、" +
-			"(2)応答で返す確定一覧の due 表示ゾーン(省略時は UTC)。DST ゾーン(例 America/New_York)は" +
+			"(2)応答で返す確定一覧の due 表示ゾーン(省略時は UTC)、(3)繰り返しを COMPLETED にするとき、" +
+			"終日の回が過ぎたかを決める「今日」のゾーン(省略時は UTC。ユーザーのゾーンを渡すこと)。DST ゾーン(例 America/New_York)は" +
 			"サーバー側 VTIMEZONE 生成が Phase 1 で未対応のため time 付き due 指定時はエラー — 固定オフセットゾーンのみ対応。",
 	),
 	priority: z.number().int().min(0).max(9).optional().describe(
@@ -1003,8 +1004,8 @@ const updateTodoInputShape = {
 	),
 	status: z.enum(["COMPLETED", "NEEDS-ACTION"]).optional().describe(
 		"STATUS の遷移。COMPLETED で完了・NEEDS-ACTION で未完了に戻す。省略時は変更しない。" +
-			"反復 VTODO(RRULE あり)への COMPLETED 指定は complete-todo と同じ D4 モデル" +
-			"(新 UID の完了スナップショットを作り、マスターを次回 occurrence へ前進させる)で処理する。",
+			"反復 VTODO(RRULE あり)への COMPLETED 指定は complete-todo と同じ扱い" +
+			"(今回の回の完了済みコピーを作って次の回へ進める。最後の回はその項目自体を完了にする)。",
 	),
 };
 
@@ -1020,7 +1021,11 @@ const mutateTimeZoneField = z.string().optional().describe(
 const completeTodoInputShape = {
 	id: z.string().describe("完了対象の VTODO UID。"),
 	calendarId: z.string().optional().describe('対象コレクション ID。省略時は "tasks"。'),
-	timeZone: mutateTimeZoneField,
+	// delete/move と違い、繰り返しの完了では書き込む内容(次の回)がゾーンで変わる。
+	timeZone: z.string().optional().describe(
+		'ユーザーの IANA タイムゾーン(例 "Asia/Tokyo")。繰り返しの終日タスクでは、過ぎた回を飛ばすときの' +
+			"「今日」をこのゾーンで決めるので必ず渡すこと。応答一覧の due 表示にも使う。省略時は UTC。",
+	),
 };
 
 const deleteTodoInputShape = {
@@ -1769,7 +1774,15 @@ function buildMcpServer(
 			// 関わらず読む(TELEMETRY_LOCATION_META_KEY 定義コメント参照)。
 			let locationAutoResolveDigest: Record<string, unknown> | undefined;
 			try {
-				const result = await cb(...args);
+				// 書き込み系は、ハンドラへ入る前に timeZone を検証する。多くのハンドラは書いた後に一覧を組む
+				// ときに初めて timeZone を使う(resolveTimeZone)ので、そこで失敗すると「書けたのにエラー」に
+				// なる。終日だけの event は失敗もせず不正な名前を echo し、カードが次の再取得に使ってしまう。
+				// ハンドラごとに検証を置かないのは、新しい write ツールで順序を間違えないため。
+				const timeZone = (toolArgs as { timeZone?: unknown } | undefined)?.timeZone;
+				const result =
+					isWriteTool(name) && typeof timeZone === "string" && !isValidIanaZone(timeZone)
+						? toolError(`${new InvalidTimeZoneError(timeZone).message}; nothing was changed`)
+						: await cb(...args);
 				if (typeof result === "object" && result !== null && (result as { isError?: unknown }).isError === true) {
 					ok = false;
 					// #45: toolError(message, errKind) が _meta にエラー種別を載せていればそれを採る
@@ -3184,7 +3197,7 @@ function buildMcpServer(
 			description:
 				"既存 VTODO(リマインダー)の一部フィールドを更新する。指定したフィールドのみ変更し、他は維持する。" +
 				"status:\"COMPLETED\"/\"NEEDS-ACTION\" でフィールド更新と同時に完了/再開もできる" +
-				"(status:\"COMPLETED\" は complete-todo と同じ D4 モデルで定期タスク(RRULE あり)にも対応)。",
+				"(status:\"COMPLETED\" は complete-todo と同じ扱いで定期タスク(RRULE あり)にも対応)。",
 			inputSchema: updateTodoInputShape,
 			outputSchema: todosViewModelOutputSchema,
 			annotations: DESTRUCTIVE_ANNOTATIONS,
@@ -3240,9 +3253,9 @@ function buildMcpServer(
 				//    複合操作(例「due を伸ばして完了」)でも contract の affected は1 kind なので、状態遷移を
 				//    主として扱う(フィールド変更は completed 演出に吸収させ、過剰に edited と併記しない)。
 				//  - status 無しでフィールドだけ変えたら "edited" + changes。
-				// 【affected の id】status:"COMPLETED" かつ反復 VTODO(D4)のときは UpdateTodo が完了
+				// 【affected の id】status:"COMPLETED" かつ反復 VTODO で次の回があるときは UpdateTodo が完了
 				//   スナップショットの新 UID を持つ task を返す(complete-todo と同じ)。よって id は
-				//   常に「返された task.id」を使う(D4 では新 UID・それ以外は元の id と一致)。
+				//   常に「返された task.id」を使う(そのときは新 UID・最後の回と単発は元の id と一致)。
 				// 【task スナップショット(案X・2026-07-13)】completed は確定一覧 tasks の未完了
 				//   ビューから抜けるため、UI が becoming-done をその場に描けるよう snapshotFromTask を
 				//   3分岐すべてに添える(reopened/edited は tasks に実在するが契約上の一貫性で添える)。
@@ -3298,8 +3311,9 @@ function buildMcpServer(
 			title: "Complete todo",
 			description:
 				"VTODO(リマインダー)を完了する(STATUS:COMPLETED + COMPLETED + PERCENT-COMPLETE:100 の三点セット)。" +
-				"定期タスク(RRULE あり)は docs/modeling/06 §D4 の D4 モデル(新 UID の完了スナップショットを作り、" +
-				"マスターを次回 occurrence へ前進させる)で処理する。",
+				"定期タスク(RRULE あり)は iOS のリマインダーと同じく、今回の回の完了済みコピーを作り、" +
+				"同じ項目を次の回(今より後の最初の期日)へ進める。最後の回はその項目自体を完了にする。" +
+				"次の回へ進めると残りの回が失われる繰り返し(追加日付・個別に編集した回を持つもの)はエラーにして何も変えない。",
 			inputSchema: completeTodoInputShape,
 			outputSchema: todosViewModelOutputSchema,
 			annotations: DESTRUCTIVE_ANNOTATIONS,
@@ -3312,11 +3326,13 @@ function buildMcpServer(
 			try {
 				const putCalendarObject = new PutCalendarObject(deps.collectionRepo, deps.resourceRepo, deps.uow, deps.iterator);
 				const completeTodo = new CompleteTodo(putCalendarObject, deps.resourceRepo, deps.iterator);
-				const { task } = await completeTodo.execute({ owner: principal, todoId: id, calendarId });
+				const { task } = await completeTodo.execute({ owner: principal, todoId: id, calendarId, timeZone });
 				// affected: 完了 = "completed"。id は CompleteTodo が返した task.id を使う。
 				// 【反復 D4 での扱い(判断と理由)】反復 VTODO を完了すると CompleteTodo は「完了
 				// スナップショット(新 UID)」の task を返し、裏でマスターを次回 occurrence へ前進させる
-				// (docs/modeling/06 §D4)。affected には「完了スナップショットの id を completed」で
+				// (docs/modeling/19 §1)。最後の回はスナップショットを作らずマスター自身を完了にするので、
+				// task.id は元の id になる(単発の完了と同じ描画でよい)。
+				// affected には「完了した項目(上の task)の id を completed」で
 				// 載せる(= task.id)。マスター前進を別途 edited で併記することもできるが、UI 上の
 				// becoming は「今完了したこの1件」を見せれば足り、前進後マスターは確定一覧 tasks に
 				// 次回 due の未完了行として自然に現れる(前進はユーザーが完了操作で意図した副作用で、
@@ -3325,6 +3341,7 @@ function buildMcpServer(
 				// completed は tasks の未完了ビューから抜けるので、UI はこの snapshot が無いと
 				// becoming-done を描く元データを失う — todos-view-model.ts の TaskSnapshot コメント参照)。
 				// 2026-07-17 TZ グラウンディング: 応答一覧の due 表示ゾーンに timeZone を渡す(既定 UTC 不変)。
+				// 繰り返しの完了では上の execute にも同じ値を渡している(次の回の判定に使う)。
 				const vm = await buildTodosViewModel({
 					calendarId,
 					timeZone,
@@ -3562,9 +3579,8 @@ function buildMcpServer(
 					conference,
 				});
 				const cid = calendarId ?? "calendar";
-				// timeZone は「そのまま echo」する(検証は UC 側が時刻付きイベントに対して既に済ませている。
-				// resolveTimeZone で再検証すると、既に PUT 済みの終日イベントで junk timeZone を渡された場合に
-				// 事後エラーになり部分状態を生むため — 素直に timeZone ?? "UTC" を echo する)。
+				// timeZone は「そのまま echo」する(不正な名前は registerTool ラッパーが書く前に断っている。
+				// ここで再検証すると、万一失敗したときに PUT 済みなのにエラーを返すことになる)。
 				const vm = {
 					events: [toWireEvent(event, cid, event.recurrence !== null)],
 					calendarId: cid,

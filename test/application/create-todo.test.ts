@@ -292,7 +292,7 @@ describe("CreateTodo", () => {
 			});
 
 			const putCalendarObject = new PutCalendarObject(collectionRepo, resourceRepo, uow, TEST_RECURRENCE_ITERATOR);
-			const completeTodo = new CompleteTodo(putCalendarObject, resourceRepo, TEST_RECURRENCE_ITERATOR);
+			const completeTodo = new CompleteTodo(putCalendarObject, resourceRepo, TEST_RECURRENCE_ITERATOR, () => new Date("2026-07-14T00:00:00Z"));
 			const { task: completedSnapshot } = await completeTodo.execute({ owner: TEST_OWNER, todoId: created.id });
 
 			// D4: 完了操作は「新 UID の完了スナップショット」を返す(マスター自身の UID とは別)。

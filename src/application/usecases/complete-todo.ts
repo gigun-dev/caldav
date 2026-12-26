@@ -9,7 +9,8 @@
 // 【反復 VTODO の完了(②-c で D4 モデルに差し替えた経緯)】
 // docs/modeling/06-ios-behavior-verification.md §D4: iOS 実機の反復 VTODO 完了は
 // 「新 UID で完了スナップショットを作り、マスターの DTSTART/DUE を次の occurrence へ前進させる」
-// というモデル。②-b の時点ではこのモデルが未実装だったため RecurringCompletionNotSupportedError
+// というモデル(次の回が無い最後の回だけは、マスターをその場で完了にする。docs/modeling/19)。
+// ②-b の時点ではこのモデルが未実装だったため RecurringCompletionNotSupportedError
 // で明示的に拒否していた(黙って単純な STATUS:COMPLETED を書くと、マスター自体を完了扱いに
 // してしまい以降の全 occurrence が消えたように見える重大な誤動作になるため)。②-c で
 // domain/ical/semantics/vtodo-recurrence.ts(buildCompletionSnapshot/advanceMasterToNextOccurrence)
@@ -23,7 +24,8 @@ import { collectionId as mkCollectionId, type PrincipalRef } from "../../domain/
 import type { RecurrenceIterator } from "../../domain/ical/recurrence";
 import { PutCalendarObject, type PutCalendarObjectError } from "./put-calendar-object";
 import { lookupTodo, TodoNotFoundError } from "./todo-lookup";
-import { completeRecurringTodo } from "./recurring-completion";
+import { completeRecurringTodo, type RecurringCompletionUnsupportedError } from "./recurring-completion";
+import type { InvalidTimeZoneError } from "./create-todo";
 import { nowStampFromDate } from "./now-stamp";
 import type { Task } from "./task-dto";
 import { taskFromVTodo } from "./task-dto";
@@ -37,6 +39,11 @@ export interface CompleteTodoInput {
 	todoId: string;
 	/** 保存先コレクション ID。省略時は "tasks"。 */
 	calendarId?: string;
+	/**
+	 * 利用者の IANA ゾーン。繰り返しの完了で、終日・floating の回が過ぎたかを決める。
+	 * 省略時は "UTC"(completeRecurringTodo の timeZone 参照)。単発の完了では使わない。
+	 */
+	timeZone?: string;
 }
 
 // --- 出力 DTO ---
@@ -45,7 +52,11 @@ export interface CompleteTodoOutput {
 	task: Task;
 }
 
-export type CompleteTodoError = TodoNotFoundError | PutCalendarObjectError;
+export type CompleteTodoError =
+	| TodoNotFoundError
+	| RecurringCompletionUnsupportedError
+	| InvalidTimeZoneError
+	| PutCalendarObjectError;
 
 export class CompleteTodo {
 	// UpdateTodo と同じ理由(resourceRepo を別途受け取る)。update-todo.ts のコンストラクタ
@@ -56,6 +67,9 @@ export class CompleteTodo {
 		private readonly putCalendarObject: PutCalendarObject,
 		private readonly resourceRepo: CalendarObjectResourceRepository,
 		private readonly recurrenceIterator: RecurrenceIterator,
+		// 繰り返しの次の回は「今」で決まるので、テストから固定できるようにする
+		// (QuotaLimitedGeocoding と同じ注入の形)。
+		private readonly now: () => Date = () => new Date(),
 	) {}
 
 	async execute(input: CompleteTodoInput): Promise<CompleteTodoOutput> {
@@ -66,16 +80,25 @@ export class CompleteTodo {
 		}
 
 		if (looked.vtodo.rrule !== undefined) {
-			// D4 モデル(新 UID スナップショット + マスター前進)へ委譲する(②-c)。
+			// 反復の完了(スナップショット + マスター前進。最後の回はその場で完了)へ委譲する(②-c)。
 			const { task } = await completeRecurringTodo(
 				{ putCalendarObject: this.putCalendarObject, recurrenceIterator: this.recurrenceIterator },
-				{ owner: input.owner, collectionId, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+				{
+					owner: input.owner,
+					collectionId,
+					looked,
+					masterVtodo: looked.vtodo.raw,
+					vcalendar: looked.resource.payload.raw,
+					now: nowStampFromDate(this.now()),
+					timeZone: input.timeZone,
+				},
 			);
 			return { task };
 		}
 
-		let patched: Component = applyCompletion(looked.vtodo.raw, nowStampFromDate(new Date()));
-		patched = stampUpdate(patched, nowStampFromDate(new Date()));
+		const now = nowStampFromDate(this.now());
+		let patched: Component = applyCompletion(looked.vtodo.raw, now);
+		patched = stampUpdate(patched, now);
 
 		const vcalendar = looked.resource.payload.raw;
 		const components = vcalendar.components.map((c) => (c === looked.vtodo.raw ? patched : c));
