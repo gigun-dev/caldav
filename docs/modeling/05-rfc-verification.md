@@ -877,6 +877,6 @@ RFC 6764 §5 の原文は `/.well-known/caldav` を登録し、HTTPリダイレ�
 | 書かれていない日・時刻 | §3.3.10「derived from DTSTART」 | 毎年は月と日、毎月は日、毎週と BYWEEKNO は曜日を補う |
 | BYSETPOS の範囲 | §3.3.10「one interval of the recurrence rule」「starts at the beginning of the interval」 | 1 周期の全部の回で数える。DTSTART より前の回も番号に含む |
 | 週番号の年 | §3.3.10「first week that contains at least four (4) days in that calendar year」 | 年をまたぐ週は週番号の年に入れる。INTERVAL もその年で数える(原文に明言なし) |
-| 使えない組み合わせ | §3.3.10 の表の N/A | 例外。完了は「対応外」、期間検索は候補に残す |
+| 使えない組み合わせ | §3.3.10 の表の N/A | 例外。完了は「対応外」、期間検索と空き時間には出ない(以前に例外だった組と同じ) |
 
 §3.8.5.3 の例は、期待値を原文から写して `rrule-iterator.test.ts` に入れた。

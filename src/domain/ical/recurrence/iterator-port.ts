@@ -32,6 +32,17 @@ export interface RecurrenceWallClockFields {
 }
 
 /**
+ * 次の回があるともないとも言えないまま、調べるのをやめた。列挙が普通に終わると「もう回は無い」と
+ * 読まれ、保存する last_occurrence が短くなって先の回が検索から漏れるので、例外で区別する。
+ */
+export class RecurrenceSearchLimitError extends Error {
+	constructor() {
+		super("RRULE: gave up searching for the next occurrence");
+		this.name = "RecurrenceSearchLimitError";
+	}
+}
+
+/**
  * RRULE 反復の port。実装は domain サービスへ DI で注入する。
  *
  * @param rule          RecurrenceRule。**呼び出し側が UNTIL を除いてから渡す**(expansion.ts の
@@ -44,6 +55,8 @@ export interface RecurrenceWallClockFields {
  *                       渡し忘れると黙って存在しない回が出るので、省略できない引数にしている。
  * @returns dtstart(規則に合わなくても最初の回)から始まる、昇順の壁時計フィールド列。無限反復(COUNT も UNTIL も無い)の場合は
  *          呼び出し側が必要な分だけ消費してから止める前提の Iterable(遅延評価)。
+ *          終わるのは次の回が無いと分かったときだけ。
+ * @throws RecurrenceSearchLimitError 分からないまま打ち切ったとき。それまでの回は返し終えている。
  */
 export interface RecurrenceIterator {
 	iterate(

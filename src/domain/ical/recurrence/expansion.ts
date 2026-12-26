@@ -26,7 +26,7 @@ import type { Property } from "../structure/types";
 import type { VEvent } from "../semantics/vevent";
 import { isCalDateTime, paramFirst } from "../semantics/helpers";
 import { type EffectivePeriod, effectiveEventPeriod, calDateStartEpochMillis, calDateTimeToEpochMillis, localTimeExists } from "../timezone";
-import type { RecurrenceIterator, RecurrenceWallClockFields } from "./iterator-port";
+import { type RecurrenceIterator, RecurrenceSearchLimitError, type RecurrenceWallClockFields } from "./iterator-port";
 import type { Occurrence } from "./occurrence";
 
 /** expandRecurrenceSet への入力。 */
@@ -57,7 +57,7 @@ export interface RecurrenceExpansionOptions {
 export interface RecurrenceExpansionResult {
 	/** range と重なる occurrence(開始時刻昇順)。 */
 	readonly occurrences: Occurrence[];
-	/** maxOccurrences に達して打ち切ったら true。呼び出し側(application 層)が
+	/** maxOccurrences に達するか、次の回を探しきれずに打ち切ったら true。呼び出し側(application 層)が
 	 *  「結果が不完全かもしれない」ことを利用者に伝える判断材料にする。 */
 	readonly limitHit: boolean;
 }
@@ -155,64 +155,71 @@ export function expandRecurrenceSet(
 		const untilEpoch = rrule.until !== undefined ? untilEpochOf(rrule.until, instantOpts) : undefined;
 		const dtstartFields = wallFieldsOf(dtstart);
 
-		for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate, startExistsIn(dtstart, opts.zoneOf))) {
-			const localValue = masterIsDate
-				? { year: wf.year, month: wf.month, day: wf.day }
-				: reconstructCalDateTime(dtstart, wf);
-			const startMillis = instantOfDateValue(localValue, instantOpts);
+		try {
+			for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate, startExistsIn(dtstart, opts.zoneOf))) {
+				const localValue = masterIsDate
+					? { year: wf.year, month: wf.month, day: wf.day }
+					: reconstructCalDateTime(dtstart, wf);
+				const startMillis = instantOfDateValue(localValue, instantOpts);
 
-			// UNTIL 厳密判定(inclusive: occurrence == UNTIL は含む。§3.3.10)。
-			if (untilEpoch !== undefined && startMillis > untilEpoch) break;
-			// item9: これ以上未来の occurrence は range に絶対入らない → 打ち切り。
-			// (range 開始前から続く長時間 occurrence を拾うため、開始側の下限では打ち切らない。
-			//  overlap 判定[overlapsRange]が実際の重なりをあとで絞り込む。)
-			if (startMillis >= range.endMillis) break;
+				// UNTIL 厳密判定(inclusive: occurrence == UNTIL は含む。§3.3.10)。
+				if (untilEpoch !== undefined && startMillis > untilEpoch) break;
+				// item9: これ以上未来の occurrence は range に絶対入らない → 打ち切り。
+				// (range 開始前から続く長時間 occurrence を拾うため、開始側の下限では打ち切らない。
+				//  overlap 判定[overlapsRange]が実際の重なりをあとで絞り込む。)
+				if (startMillis >= range.endMillis) break;
 
-			if (candidates.length >= opts.maxOccurrences) {
-				limitHit = true;
-				break;
+				if (candidates.length >= opts.maxOccurrences) {
+					limitHit = true;
+					break;
+				}
+				candidates.push({ localValue, startMillis });
 			}
-			candidates.push({ localValue, startMillis });
+		} catch (error) {
+			// 探すのをやめただけで、先の回が無いとは限らない。見つけた回は残し、不完全と知らせる
+			// (occurrence-bounds.ts はこれを見て last_occurrence を無限扱いにする)。
+			if (!(error instanceof RecurrenceSearchLimitError)) throw error;
+			limitHit = true;
 		}
 	}
 
-	if (!limitHit) {
-		outer: for (const p of rdateProps) {
-			const valueType = paramFirst(p, "VALUE")?.toUpperCase();
-			const tzid = paramFirst(p, "TZID");
-			// §3.8.5.2: RDATE は1プロパティ内にカンマ区切りで複数値を持てる(item4)。
-			for (const item of p.value.split(",")) {
-				if (candidates.length >= opts.maxOccurrences) {
-					limitHit = true;
-					break outer;
-				}
-				if (valueType === "PERIOD") {
-					// PERIOD は明示 start/end(または start+duration)を持つのでそのまま使う(item4)。
-					// start+duration 形態の end 計算は effectiveEventPeriod の addDuration(nominal/exact
-					// 使い分け)をそのまま再利用する — item7 の DURATION ケースと同じ規則で正しい。
-					const period = parsePeriodValue(item, tzid);
-					if (period.kind === "explicit") {
-						candidates.push({
-							localValue: period.start,
-							startMillis: instantOfDateValue(period.start, instantOpts),
-							explicitEndMillis: instantOfDateValue(period.end, instantOpts),
-						});
-					} else {
-						const resolved = effectiveEventPeriod({ dtstart: period.start, duration: period.duration }, instantOpts);
-						candidates.push({
-							localValue: period.start,
-							startMillis: resolved.startMillis,
-							explicitEndMillis: resolved.endMillis,
-						});
-					}
-				} else if (valueType === "DATE") {
-					const cd = parseCalDate(item);
-					candidates.push({ localValue: cd, startMillis: instantOfDateValue(cd, instantOpts) });
+	// RRULE を探しきれなかったときも、明示された日は分かっているので加える。件数の上限に達した後なら、
+	// 中の判定ですぐ止まる。
+	outer: for (const p of rdateProps) {
+		const valueType = paramFirst(p, "VALUE")?.toUpperCase();
+		const tzid = paramFirst(p, "TZID");
+		// §3.8.5.2: RDATE は1プロパティ内にカンマ区切りで複数値を持てる(item4)。
+		for (const item of p.value.split(",")) {
+			if (candidates.length >= opts.maxOccurrences) {
+				limitHit = true;
+				break outer;
+			}
+			if (valueType === "PERIOD") {
+				// PERIOD は明示 start/end(または start+duration)を持つのでそのまま使う(item4)。
+				// start+duration 形態の end 計算は effectiveEventPeriod の addDuration(nominal/exact
+				// 使い分け)をそのまま再利用する — item7 の DURATION ケースと同じ規則で正しい。
+				const period = parsePeriodValue(item, tzid);
+				if (period.kind === "explicit") {
+					candidates.push({
+						localValue: period.start,
+						startMillis: instantOfDateValue(period.start, instantOpts),
+						explicitEndMillis: instantOfDateValue(period.end, instantOpts),
+					});
 				} else {
-					// 既定(VALUE 未指定)は DATE-TIME(§3.8.5.2)。
-					const dt = parseCalDateTime(item, tzid);
-					candidates.push({ localValue: dt, startMillis: instantOfDateValue(dt, instantOpts) });
+					const resolved = effectiveEventPeriod({ dtstart: period.start, duration: period.duration }, instantOpts);
+					candidates.push({
+						localValue: period.start,
+						startMillis: resolved.startMillis,
+						explicitEndMillis: resolved.endMillis,
+					});
 				}
+			} else if (valueType === "DATE") {
+				const cd = parseCalDate(item);
+				candidates.push({ localValue: cd, startMillis: instantOfDateValue(cd, instantOpts) });
+			} else {
+				// 既定(VALUE 未指定)は DATE-TIME(§3.8.5.2)。
+				const dt = parseCalDateTime(item, tzid);
+				candidates.push({ localValue: dt, startMillis: instantOfDateValue(dt, instantOpts) });
 			}
 		}
 	}

@@ -14,7 +14,7 @@
 //     OCCURRENCE_INDEX_MAX(無限反復の last キャップ)+ zoneResolverFor(zoneOf 組み立て共通ヘルパー)。
 // =============================================================================
 
-export type { RecurrenceIterator, RecurrenceWallClockFields } from "./iterator-port";
+export { type RecurrenceIterator, RecurrenceSearchLimitError, type RecurrenceWallClockFields } from "./iterator-port";
 export { RRuleIterator } from "./rrule-iterator";
 export type { Occurrence } from "./occurrence";
 export {

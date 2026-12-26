@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "../../../../src/domain/ical";
 import { ICalendarObject } from "../../../../src/domain/ical/semantics";
-import { expandRecurrenceSet, RRuleIterator } from "../../../../src/domain/ical/recurrence";
+import { computeOccurrenceBounds, expandRecurrenceSet, OCCURRENCE_INDEX_MAX, RRuleIterator } from "../../../../src/domain/ical/recurrence";
 import type { VEvent } from "../../../../src/domain/ical/semantics";
 
 const iterator = new RRuleIterator();
@@ -282,6 +282,19 @@ describe("夏時間の始まりで飛ばされる時刻", () => {
 		expect(starts("DTSTART;TZID=America/New_York:20260307T023000", "RRULE:FREQ=DAILY;COUNT=3")).toEqual([
 			"2026-03-07T07:30", "2026-03-09T06:30", "2026-03-10T06:30",
 		]);
+	});
+
+	// サモアは 2011-12-30 を丸1日飛ばした。毎秒の規則はその 86,400 回を調べきれない。
+	test("探しきれないときは、終わりとみなさず limitHit で知らせる", () => {
+		const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//test//EN", "BEGIN:VEVENT", "UID:apia", "DTSTAMP:20110101T000000Z",
+			"DTSTART;TZID=Pacific/Apia:20111229T235959", "RRULE:FREQ=SECONDLY;COUNT=2", "RDATE:20120201T000000Z", "END:VEVENT", "END:VCALENDAR"].join("\n");
+		const master = loadMaster(ics);
+		const opts = { zoneOf: idZone, maxOccurrences: 1000 };
+		const result = expandRecurrenceSet(iterator, { master, overrides: [], range: HUGE_RANGE }, opts);
+		expect(result.limitHit).toBe(true);
+		// DTSTART と、個別に加えた RDATE は残る。
+		expect(result.occurrences).toHaveLength(2);
+		expect(computeOccurrenceBounds(iterator, { componentKind: "VEVENT", master, overrides: [] }, opts).lastMillis).toBe(OCCURRENCE_INDEX_MAX);
 	});
 
 	test("DTSTART 自身は明示された日時なので、存在しない時刻でも最初の回として残す", () => {
