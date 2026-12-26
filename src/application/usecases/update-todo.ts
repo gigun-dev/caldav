@@ -295,6 +295,14 @@ export type UpdateTodoError =
 	| TodoNotFoundError
 	| PutCalendarObjectError;
 
+/** 競合でやり直すとき、最初に済ませようとした回を覚えておく(UpdateTodo.execute)。 */
+interface CompletingOccurrence {
+	/** 最初に読んだ項目の DTSTART と DUE。繰り返しの完了でなければ undefined。 */
+	occurrence?: string;
+	/** やり直しの原因になった競合。最初の回では undefined。 */
+	conflict?: unknown;
+}
+
 export class UpdateTodo {
 	// 【resourceRepo を別途受け取る理由(CreateTodo との違い)】
 	// CreateTodo は PutCalendarObject だけを合成すればよかった(新規リソースは lookup 不要)が、
@@ -320,26 +328,25 @@ export class UpdateTodo {
 		// UpdateEvent.execute と対称(理由の詳細はあちらのコメント参照)。要点: この UC の入力は
 		// 意味的パッチなので、最新を re-read して再適用しても他クライアントの変更を巻き戻さない
 		// (lost update にならない)。2回目の競合はそのまま伝播(素の 412 が最後の砦)。
-		// 【反復完了経路(completeRecurringTodo)でもリトライが安全な理由】あちらは snapshot PUT →
-		// master PUT の2段書き込みだが、R-8 で snapshot UID を deterministic 化済みなので、
-		// 途中失敗後の再実行でも二重スナップショットは生まれない。
-		// ⚠️ 2026-12-26 確認: ただし再実行は成功しない。snapshot は must-not-exist なので、2回目は
-		// 「Resource already exists」で止まり master が前進しないまま残る(deterministicSnapshotUid
-		// のコメント参照)。未修正。
+		// 【反復の完了だけは、同じ回のときに限ってやり直す】完了は「いまの回を済ませる」操作なので、他の端末が
+		// 先に同じ回を済ませて次へ進めていたら、やり直すと次の回まで済ませてしまう。最初に読んだ回と違えば、
+		// 競合をそのまま返す。書き込みは全部か無しか(completeRecurringTodo)なので、やり直しても控えは増えない。
+		const completing: CompletingOccurrence = {};
 		try {
-			return await this.attemptUpdate(input);
+			return await this.attemptUpdate(input, completing);
 		} catch (error) {
 			// 同一リソース競合(ETagConditionError=メモリ判定 / ConcurrencyConflictError=DB 側 CAS)を
 			// 1回だけリトライ。判定は UpdateEvent と共通の isSameResourceConflict(put-calendar-object)。
 			if (isSameResourceConflict(error)) {
-				return await this.attemptUpdate(input);
+				completing.conflict = error;
+				return await this.attemptUpdate(input, completing);
 			}
 			throw error;
 		}
 	}
 
 	/** 1回分の lookup → patch → PUT(must-match)。execute がリトライ制御込みで呼ぶ。 */
-	private async attemptUpdate(input: UpdateTodoInput): Promise<UpdateTodoOutput> {
+	private async attemptUpdate(input: UpdateTodoInput, completing: CompletingOccurrence): Promise<UpdateTodoOutput> {
 		// due の解析(format/timeZone/DST エラーは lookup 前に投げる = 安価な失敗)。
 		// 反復 VTODO の due 除去拒否だけは looked.vtodo.rrule を要するので lookup 後に行う。
 		const parsed = this.parseDuePatch(input);
@@ -505,6 +512,18 @@ export class UpdateTodo {
 				// (recurring-completion.ts の入力コメント参照)。completeRecurringTodo が
 				// 自前で PUT・stampUpdate まで完結させるので、以降の共通処理はスキップして
 				// ここで直接 return する。
+				//
+				// 競合後のやり直しでは、最初に読んだ回のままかを確かめる(execute のコメント参照)。
+				// patch 前の値で比べる(input.due で期日を動かす分は、最初もやり直しも同じなので関係ない)。
+				const occurrence = ["DTSTART", "DUE"]
+					.map((name) => {
+						const property = looked.vtodo.raw.properties.find((p) => p.name === name);
+						// 値の文字列が同じでも、TZID が違えば別の時刻。
+						return property === undefined ? "" : JSON.stringify([property.parameters, property.value]);
+					})
+					.join("/");
+				if (completing.conflict !== undefined && completing.occurrence !== occurrence) throw completing.conflict;
+				completing.occurrence = occurrence;
 				const { task } = await completeRecurringTodo(
 					{ putCalendarObject: this.putCalendarObject, recurrenceIterator: this.recurrenceIterator },
 					{

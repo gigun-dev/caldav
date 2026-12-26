@@ -12,6 +12,7 @@ export {
 	evaluateSyncTokenIfPrecondition,
 	type PutCalendarObjectInput,
 	type PutCalendarObjectOutput,
+	type ReplaceAndCreateInput,
 	type PutCalendarObjectError,
 	type ETagCondition,
 	type SyncTokenIfCondition,

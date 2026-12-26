@@ -1,8 +1,8 @@
 // =============================================================================
-// completeRecurringTodo テスト(D4 モデルの2 PUT オーケストレーション。E-1 スライス②-c)
+// completeRecurringTodo テスト(D4 モデルの2つのリソースを1回で書くオーケストレーション。E-1 スライス②-c)
 // =============================================================================
 // CompleteTodo/UpdateTodo からの統合的な確認は complete-todo.test.ts / update-todo.test.ts
-// で行う。ここでは completeRecurringTodo 自身が担う「PUT の回数・順序・条件・失敗伝播」に
+// で行う。ここでは completeRecurringTodo 自身が担う「書き込みの回数・条件・失敗伝播」に
 // 焦点を絞る(PutCalendarObject を継承した RecordingPutCalendarObject で呼び出しを記録する)。
 import { describe, it, expect, beforeEach } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import {
 	ETagConditionError,
 	type PutCalendarObjectInput,
 	type PutCalendarObjectOutput,
+	type ReplaceAndCreateInput,
 } from "../../src/application/usecases";
 import {
 	FakeCalendarCollectionRepository,
@@ -37,6 +38,11 @@ class RecordingPutCalendarObject extends PutCalendarObject {
 	override async execute(input: PutCalendarObjectInput): Promise<PutCalendarObjectOutput> {
 		this.calls.push(input);
 		return super.execute(input);
+	}
+	readonly pairs: ReplaceAndCreateInput[] = [];
+	override async replaceAndCreate(input: ReplaceAndCreateInput): Promise<void> {
+		this.pairs.push(input);
+		return super.replaceAndCreate(input);
 	}
 }
 
@@ -64,7 +70,7 @@ describe("completeRecurringTodo", () => {
 		resourceRepo.seed(TEST_OWNER, COLLECTION_ID, resource);
 	}
 
-	it("次回 occurrence がある場合: PUT がちょうど2回、(a) must-not-exist(新UID)→(b) must-match(元URI/元ETag)の順", async () => {
+	it("次回 occurrence がある場合: 控えの作成(新 URI)とマスターの更新(元 URI・元 ETag)を1回で書く", async () => {
 		await seedRecurringMaster();
 		const looked = await lookupTodo(resourceRepo, TEST_OWNER, COLLECTION_ID, "64F062E0-AF06-411E-8AC2-ABDFC8576159");
 		if (looked === null) throw new Error("setup failed");
@@ -74,11 +80,17 @@ describe("completeRecurringTodo", () => {
 			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 		);
 
-		expect(recordingPut.calls).toHaveLength(2);
-		expect(recordingPut.calls[0]!.condition).toEqual({ kind: "must-not-exist" });
-		expect(recordingPut.calls[0]!.resourceUri).not.toBe(looked.resourceUri);
-		expect(recordingPut.calls[1]!.condition).toEqual({ kind: "must-match", etag: looked.etag.hex });
-		expect(recordingPut.calls[1]!.resourceUri).toBe(looked.resourceUri);
+		expect(recordingPut.calls).toHaveLength(0);
+		expect(recordingPut.pairs).toHaveLength(1);
+		const { replace, create } = recordingPut.pairs[0]!;
+		expect([replace.resourceUri, replace.etag]).toEqual([looked.resourceUri, looked.etag.hex]);
+		expect(create.resourceUri).toMatch(/^completion-.+\.ics$/);
+		// 同期する端末に両方の変更が届く。
+		const collection = await collectionRepo.findById(TEST_OWNER, COLLECTION_ID);
+		expect(collection!.changes.slice(-2).map((c) => [c.uri as string, c.kind])).toEqual([
+			[create.resourceUri, "created"],
+			[looked.resourceUri, "modified"],
+		]);
 
 		// 返る Task = 完了スナップショット。
 		expect(task.completed).toBe(true);
@@ -130,13 +142,13 @@ describe("completeRecurringTodo", () => {
 		expect(masterLooked.vtodo.raw.components).toEqual(looked.vtodo.raw.components); // VALARM も動かさない。
 	});
 
-	it("PUT(b) が ETagConditionError を投げる場合: (a) は実行済みでエラーが伝播する(握りつぶさない)", async () => {
+	it("マスターが読んだ後に変わっていた場合: 控えも書かず、ETagConditionError が伝播する(握りつぶさない)", async () => {
 		await seedRecurringMaster();
 		const looked = await lookupTodo(resourceRepo, TEST_OWNER, COLLECTION_ID, "64F062E0-AF06-411E-8AC2-ABDFC8576159");
 		if (looked === null) throw new Error("setup failed");
 
 		// looked.etag をわざと古い値のまま使い回しつつ、事前にマスターへ別の PUT を1回通しておくことで
-		// completeRecurringTodo 内の PUT(b)(must-match: looked.etag)を確実に不一致にする。
+		// completeRecurringTodo 内のマスターの更新(must-match: looked.etag)を確実に不一致にする。
 		const staleEtag = looked.etag;
 		const plainPut = new PutCalendarObject(collectionRepo, resourceRepo, uow, TEST_RECURRENCE_ITERATOR);
 		await plainPut.execute({
@@ -154,11 +166,8 @@ describe("completeRecurringTodo", () => {
 			),
 		).rejects.toBeInstanceOf(ETagConditionError);
 
-		// (a) は実行され、スナップショットは残っている(良性の余剰・冒頭コメントの失敗モード分析どおり)。
-		expect(recordingPut.calls).toHaveLength(2);
-		expect(recordingPut.calls[0]!.condition).toEqual({ kind: "must-not-exist" });
 		const all = await resourceRepo.findAllInCollection(TEST_OWNER, COLLECTION_ID);
-		expect(all.length).toBeGreaterThanOrEqual(2); // 変更後マスター + 完了スナップショット。
+		expect(all).toHaveLength(1); // 変更後のマスターだけ。
 	});
 
 	it("スナップショット VCALENDAR に VTIMEZONE が含まれる(TZID 付き DTSTART の解決に必須)", async () => {
@@ -171,7 +180,7 @@ describe("completeRecurringTodo", () => {
 			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 		);
 
-		const snapshotCall = recordingPut.calls[0]!;
+		const snapshotCall = recordingPut.pairs[0]!.create;
 		expect(snapshotCall.ics).toContain("BEGIN:VTIMEZONE");
 		expect(snapshotCall.ics).toContain("TZID:Asia/Tokyo");
 	});

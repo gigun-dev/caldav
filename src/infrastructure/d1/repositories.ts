@@ -421,6 +421,20 @@ function isTransientD1Error(error: unknown): boolean {
 	].some((text) => message.includes(text));
 }
 
+/** 「このリソースの etag が、読んだときのまま」という書き込みの条件。 */
+interface EtagGate {
+	readonly uri: ResourceUri;
+	readonly expectedEtag: string;
+}
+
+/**
+ * EtagGate の SQL。bind は owner, collection_id, uri, etag の順。
+ * 生存行だけを見る。以前は soft-delete 済みの行にも当たり、読んでから書くまでに削除されると、
+ * 本体は書かれないのに counter と変更ログだけが進んでいた(replaceAndCreate では控えだけが残る)。
+ */
+const ETAG_GATE_SQL = `EXISTS (SELECT 1 FROM calendar_objects
+	WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ? AND deleted_at IS NULL)`;
+
 export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	/** @param sleep 再試行前の待ち。テストが実時間を待たずに済むよう差し替え可能にしている。 */
 	constructor(
@@ -429,7 +443,7 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	) {}
 
 	/**
-	 * saveResource/deleteResource が共有する batch 実行ヘルパー。3文構成
+	 * 書き込みメソッドが共有する batch 実行ヘルパー。基本は3文構成
 	 * (①採番 UPDATE → ②sync_changes INSERT → ③object 側の書き込み)の後半2文は呼び出し側が
 	 * 組み立て、ここでは実行と結果判定だけを共通化する。
 	 *
@@ -571,8 +585,8 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	}
 
 	/**
-	 * ①採番 UPDATE + ②sync_changes INSERT を組み立てる(save/delete 共通)。
-	 * precondition が match のときだけ、①②を expected etag の EXISTS でゲートして
+	 * ①採番 UPDATE + ②sync_changes INSERT を組み立てる(書き込みメソッド共通)。
+	 * gate があるときだけ、①②を「gate のリソースの etag が expectedEtag のまま」でゲートして
 	 * 「etag がずれていたら counter を進めず変更ログも書かない」ようにする(③だけをガードすると
 	 * batch は atomic でも 0 行は error でないため①②が commit されてしまい、counter だけ進んで
 	 * ③が空振りする不整合が起きる。だから①②③を揃ってゲートする — tryWriteBatch のコメント)。
@@ -582,25 +596,19 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 		id: CollectionId,
 		uri: ResourceUri,
 		kind: string,
-		precondition: ResourceWritePrecondition,
+		gate?: EtagGate,
 	): D1PreparedStatement[] {
-		if (precondition.kind === "match") {
-			const expected = precondition.expectedEtag;
-			// EXISTS ゲート: 対象リソースの現在 etag が expected と一致するときだけ進む。
+		if (gate !== undefined) {
 			return [
 				this.db.prepare(
 					`UPDATE calendar_collections SET sync_counter = sync_counter + 1
-					 WHERE owner = ? AND id = ?
-					   AND EXISTS (SELECT 1 FROM calendar_objects
-					               WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ?)`,
-				).bind(owner, id, owner, id, uri, expected),
+					 WHERE owner = ? AND id = ? AND ${ETAG_GATE_SQL}`,
+				).bind(owner, id, owner, id, gate.uri, gate.expectedEtag),
 				this.db.prepare(
 					`INSERT INTO sync_changes(owner, collection_id, token, uri, kind)
 					 SELECT owner, id, sync_counter, ?, ? FROM calendar_collections
-					 WHERE owner = ? AND id = ?
-					   AND EXISTS (SELECT 1 FROM calendar_objects
-					               WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ?)`,
-				).bind(uri, kind, owner, id, owner, id, uri, expected),
+					 WHERE owner = ? AND id = ? AND ${ETAG_GATE_SQL}`,
+				).bind(uri, kind, owner, id, owner, id, gate.uri, gate.expectedEtag),
 			];
 		}
 		// create / overwrite: ゲート無しのアトミックインクリメント + サブクエリ採番。
@@ -616,6 +624,74 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 				 SELECT owner, id, sync_counter, ?, ? FROM calendar_collections WHERE owner = ? AND id = ?`,
 			).bind(uri, kind, owner, id),
 		];
+	}
+
+	/**
+	 * R2 ゴースト退避 rename(仕様 #4): この uri に soft-delete 済み行(ゴースト)が居座っていると、
+	 * PK(owner, collection_id, uri)を全一意に保ったまま新規 INSERT すると PK 衝突する。そこで
+	 * ③ の書き込みの「前」にゴーストの uri を退避リネームして uri を空ける。生存行(match 経路の
+	 * 対象)は deleted_at IS NULL なのでこの UPDATE にヒットせず no-op(害が無いので precondition を
+	 * 問わず常に積む)。退避後のゴーストは restore 一覧に「同 uri の亡霊」として残らず、元 uri は
+	 * 新リソースが自由に使える。退避 uri は timestamp + 乱数で衝突しないよう生成する。
+	 * (partial unique URI 案を採らず PK 全一意 + rename にした理由は migrations/0004 冒頭コメント。)
+	 * gate があれば、そのリソースの etag がずれているときは退避もしない(replaceAndCreate の「何も書かない」)。
+	 */
+	private ghostRenameStatement(owner: PrincipalRef, id: CollectionId, uri: ResourceUri, gate?: EtagGate): D1PreparedStatement {
+		return this.db.prepare(
+			`UPDATE calendar_objects SET uri = ?
+			 WHERE owner = ? AND collection_id = ? AND uri = ? AND deleted_at IS NOT NULL${gate === undefined ? "" : ` AND ${ETAG_GATE_SQL}`}`,
+		).bind(
+			deletedGhostUri(uri), owner, id, uri,
+			...(gate === undefined ? [] : [owner, id, gate.uri, gate.expectedEtag]),
+		);
+	}
+
+	/**
+	 * ③ S-B: etag CAS 更新。UPSERT ではなく UPDATE ... WHERE etag = :expected にすることで、
+	 * 「lookup 時に読んだ etag のままのときだけ」書く(= 同一リソースの TOCTOU を閉じる)。
+	 * UPDATE を使う理由: match 経路は必ず既存行を更新するので INSERT 分岐は不要で、
+	 * WHERE に etag 条件を素直に書けて 0 行判定が明快になる(UPSERT だと row 不在時に
+	 * INSERT が走ってしまい etag ずれ検知にならない)。
+	 */
+	private updateStatement(
+		owner: PrincipalRef,
+		id: CollectionId,
+		resource: CalendarObjectResource,
+		bounds: OccurrenceBounds,
+		expectedEtag: string,
+	): D1PreparedStatement {
+		return this.db.prepare(
+			`UPDATE calendar_objects
+			 SET etag = ?, ics = ?, component_kind = ?, uid = ?, updated_at = ?,
+			     first_occurrence = ?, last_occurrence = ?
+			 WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ? AND deleted_at IS NULL`,
+		).bind(
+			resource.etag.hex, resource.rawIcs, resource.componentKind, resource.uid, Date.now(),
+			bounds.firstMillis, bounds.lastMillis,
+			owner, id, resource.uri, expectedEtag,
+		);
+	}
+
+	/**
+	 * ③ S-B: 新規作成。素の INSERT(ON CONFLICT なし)。並行 create が先に入っていれば PK
+	 * 制約違反 → tryWriteBatch の catch で ConcurrencyConflictError(TOCTOU create を検知)。
+	 * gate があれば、そのリソースの etag がずれているときは作らない。
+	 */
+	private insertStatement(
+		owner: PrincipalRef,
+		id: CollectionId,
+		resource: CalendarObjectResource,
+		bounds: OccurrenceBounds,
+		gate?: EtagGate,
+	): D1PreparedStatement {
+		return this.db.prepare(
+			`INSERT INTO calendar_objects(owner, collection_id, uri, etag, ics, component_kind, uid, updated_at, first_occurrence, last_occurrence)
+			 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${gate === undefined ? "" : ` WHERE ${ETAG_GATE_SQL}`}`,
+		).bind(
+			owner, id, resource.uri, resource.etag.hex, resource.rawIcs, resource.componentKind, resource.uid, Date.now(),
+			bounds.firstMillis, bounds.lastMillis,
+			...(gate === undefined ? [] : [owner, id, gate.uri, gate.expectedEtag]),
+		);
 	}
 
 	async saveResource(
@@ -637,52 +713,15 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 		// RETURNING 値を②の bind に使えない)。batch は1トランザクションとして文順に実行される
 		// (D1 docs: "executed sequentially and atomically")ので、②のサブクエリは①適用後の値を
 		// 必ず読む — これが D1 で成立する唯一のアトミック採番。
-		const statements = this.bumpAndLogStatements(owner, id, resource.uri, change.kind, precondition);
-		// R2 ゴースト退避 rename(仕様 #4): この uri に soft-delete 済み行(ゴースト)が居座っていると、
-		// PK(owner, collection_id, uri)を全一意に保ったまま新規 INSERT すると PK 衝突する。そこで
-		// ③ の書き込みの「前」にゴーストの uri を退避リネームして uri を空ける。生存行(match 経路の
-		// 対象)は deleted_at IS NULL なのでこの UPDATE にヒットせず no-op(害が無いので precondition を
-		// 問わず常に積む)。退避後のゴーストは restore 一覧に「同 uri の亡霊」として残らず、元 uri は
-		// 新リソースが自由に使える。退避 uri は timestamp + 乱数で衝突しないよう生成する。
-		// (partial unique URI 案を採らず PK 全一意 + rename にした理由は migrations/0004 冒頭コメント。)
-		statements.push(
-			this.db.prepare(
-				`UPDATE calendar_objects SET uri = ?
-				 WHERE owner = ? AND collection_id = ? AND uri = ? AND deleted_at IS NOT NULL`,
-			).bind(deletedGhostUri(resource.uri), owner, id, resource.uri),
-		);
+		const gate = precondition.kind === "match" ? { uri: resource.uri, expectedEtag: precondition.expectedEtag } : undefined;
+		const statements = this.bumpAndLogStatements(owner, id, resource.uri, change.kind, gate);
+		statements.push(this.ghostRenameStatement(owner, id, resource.uri));
 		// ③ オブジェクト書き込み。precondition ごとに文を変える(ports の ResourceWritePrecondition
 		// コメント参照)。
 		if (precondition.kind === "match") {
-			// S-B: etag CAS 更新。UPSERT ではなく UPDATE ... WHERE etag = :expected にすることで、
-			// 「lookup 時に読んだ etag のままのときだけ」書く(= 同一リソースの TOCTOU を閉じる)。
-			// UPDATE を使う理由: match 経路は必ず既存行を更新するので INSERT 分岐は不要で、
-			// WHERE に etag 条件を素直に書けて 0 行判定が明快になる(UPSERT だと row 不在時に
-			// INSERT が走ってしまい etag ずれ検知にならない)。
-			statements.push(
-				this.db.prepare(
-					`UPDATE calendar_objects
-					 SET etag = ?, ics = ?, component_kind = ?, uid = ?, updated_at = ?,
-					     first_occurrence = ?, last_occurrence = ?
-					 WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ?`,
-				).bind(
-					resource.etag.hex, resource.rawIcs, resource.componentKind, resource.uid, Date.now(),
-					bounds.firstMillis, bounds.lastMillis,
-					owner, id, resource.uri, precondition.expectedEtag,
-				),
-			);
+			statements.push(this.updateStatement(owner, id, resource, bounds, precondition.expectedEtag));
 		} else if (precondition.kind === "create") {
-			// S-B: 新規作成。素の INSERT(ON CONFLICT なし)。並行 create が先に入っていれば PK
-			// 制約違反 → tryWriteBatch の catch で ConcurrencyConflictError(TOCTOU create を検知)。
-			statements.push(
-				this.db.prepare(
-					`INSERT INTO calendar_objects(owner, collection_id, uri, etag, ics, component_kind, uid, updated_at, first_occurrence, last_occurrence)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				).bind(
-					owner, id, resource.uri, resource.etag.hex, resource.rawIcs, resource.componentKind, resource.uid, Date.now(),
-					bounds.firstMillis, bounds.lastMillis,
-				),
-			);
+			statements.push(this.insertStatement(owner, id, resource, bounds));
 		} else {
 			// overwrite: 無条件上書き(unconditional / If-Match:*)。素の UPSERT で last-writer-wins。
 			statements.push(
@@ -702,6 +741,33 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 		await this.executeWriteBatch(owner, id, statements, precondition.kind === "match", this.savedStatement(owner, id, resource));
 	}
 
+	/**
+	 * 契約は ports の replaceAndCreate を参照。saveResource 2回分の文を1つの batch(= 1トランザクション)に積む。
+	 *
+	 * 【created を先に積む理由】gate は「replaced の etag がまだ古いこと」なので、replaced を更新した後では
+	 * 必ず外れてしまう。replaced の UPDATE を末尾に置けば、末尾の0行で競合を見分ける tryWriteBatch の
+	 * 約束も、そのまま使える。
+	 *
+	 * 【landed が replaced だけを見る理由】batch は全部書くか何も書かないかなので、replaced が新しい内容に
+	 * なっていれば created も書けている。created の方は、その後すぐ利用者が消すこともある。
+	 */
+	async replaceAndCreate(
+		owner: PrincipalRef,
+		id: CollectionId,
+		replaced: { resource: CalendarObjectResource; bounds: OccurrenceBounds; expectedEtag: string },
+		created: { resource: CalendarObjectResource; bounds: OccurrenceBounds },
+	): Promise<void> {
+		const gate = { uri: replaced.resource.uri, expectedEtag: replaced.expectedEtag };
+		const statements = [
+			...this.bumpAndLogStatements(owner, id, created.resource.uri, "created", gate),
+			this.ghostRenameStatement(owner, id, created.resource.uri, gate),
+			this.insertStatement(owner, id, created.resource, created.bounds, gate),
+			...this.bumpAndLogStatements(owner, id, replaced.resource.uri, "modified", gate),
+			this.updateStatement(owner, id, replaced.resource, replaced.bounds, replaced.expectedEtag),
+		];
+		await this.executeWriteBatch(owner, id, statements, true, this.savedStatement(owner, id, replaced.resource));
+	}
+
 	async deleteResource(
 		owner: PrincipalRef,
 		id: CollectionId,
@@ -711,7 +777,8 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	): Promise<void> {
 		const change = collection.changes.at(-1);
 		if (!change) throw new Error("deleteResource requires a recorded collection change");
-		const statements = this.bumpAndLogStatements(owner, id, uri, change.kind, precondition);
+		const gate = precondition.kind === "match" ? { uri, expectedEtag: precondition.expectedEtag } : undefined;
+		const statements = this.bumpAndLogStatements(owner, id, uri, change.kind, gate);
 		// R2(仕様 #3): 物理 DELETE を soft-delete(deleted_at = now)へ置き換える。
 		// sync_changes の 'deleted' 記録(bumpAndLogStatements)は現行どおり不変なので、iOS から
 		// 見た挙動は完全同一(RFC 4918 §9.6 の DELETE 義務 = URI→リソースのマッピング除去 は
@@ -767,8 +834,8 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	): Promise<void> {
 		const change = collection.changes.at(-1);
 		if (!change) throw new Error("restoreResource requires a recorded collection change");
-		// ①② 採番 + 'created' ログ(newUri で記録)。precondition は overwrite(ゲート無し)。
-		const statements = this.bumpAndLogStatements(owner, id, newUri, change.kind, { kind: "overwrite" });
+		// ①② 採番 + 'created' ログ(newUri で記録)。ゲート無し(overwrite 相当)。
+		const statements = this.bumpAndLogStatements(owner, id, newUri, change.kind);
 		// ③ tombstone を解除しつつ uri を newUri へ(元 uri が空いていれば currentUri と同値)。
 		// deleted_at IS NOT NULL を条件に付け、生存行を誤って書き換えない。updated_at も現在時刻へ
 		// 更新する(復元は「今起きた変更」なので iOS の再取得トリガーとして自然)。

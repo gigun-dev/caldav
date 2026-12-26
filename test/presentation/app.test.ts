@@ -467,6 +467,9 @@ describe("Worker app", () => {
 				deleteResource: async () => {
 					throw new ConcurrencyConflictError(OWNER, CALENDAR);
 				},
+				replaceAndCreate: async () => {
+					throw new ConcurrencyConflictError(OWNER, CALENDAR);
+				},
 				// R2: このテストは PUT の競合マッピングだけを見る。restore は使わないが
 				// CollectionUnitOfWork の型を満たすために competitive に throw するスタブを置く。
 				restoreResource: async () => {

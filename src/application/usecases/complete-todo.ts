@@ -14,7 +14,7 @@
 // で明示的に拒否していた(黙って単純な STATUS:COMPLETED を書くと、マスター自体を完了扱いに
 // してしまい以降の全 occurrence が消えたように見える重大な誤動作になるため)。②-c で
 // domain/ical/semantics/vtodo-recurrence.ts(buildCompletionSnapshot/advanceMasterToNextOccurrence)
-// + application/usecases/recurring-completion.ts(completeRecurringTodo。2 PUT オーケストレーション)
+// + application/usecases/recurring-completion.ts(completeRecurringTodo。2つを1回で書くオーケストレーション)
 // を実装したので、この reject 分岐は completeRecurringTodo の呼び出しに置き換えた。
 // =============================================================================
 

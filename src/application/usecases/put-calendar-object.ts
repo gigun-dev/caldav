@@ -227,6 +227,23 @@ export interface PutCalendarObjectInput {
 // 出力 DTO
 // =============================================================================
 
+/** PutCalendarObject.replaceAndCreate の入力。 */
+export interface ReplaceAndCreateInput {
+	owner: PrincipalRef;
+	collectionId: CollectionId;
+	/** 更新するリソース。いまの ETag が etag と一致しなければ、何も書かない。 */
+	replace: { resourceUri: string; ics: string; etag: string };
+	/** 同時に新しく作るリソース。既にあれば、何も書かない。 */
+	create: { resourceUri: string; ics: string };
+}
+
+/** 検証を終え、あとは書くだけのリソース。 */
+interface PreparedResource {
+	resource: CalendarObjectResource;
+	bounds: OccurrenceBounds;
+	existing: CalendarObjectResource | null;
+}
+
 /** PutCalendarObject の成功結果。 */
 export interface PutCalendarObjectOutput {
 	/** 保存されたリソースの新しい ETag。PUT 応答の ETag ヘッダ値として使う。 */
@@ -386,6 +403,65 @@ export class PutCalendarObject {
 			throw new SyncTokenIfConditionError(input.ifSyncToken);
 		}
 
+		const { resource, bounds, existing } = await this.prepare(collection, input, uri, condition);
+
+		// --- Step 6: コレクションの変更ログ更新 + 原子的保存(UoW) ---
+		// recordChange でコレクションの状態を進め、その状態を UoW に渡して原子的に書く。
+		const changeKind = existing === null ? "created" : "modified";
+		collection.recordChange(uri, changeKind);
+
+		// S-B (2026-07-16): DB 側 ETag CAS の粒度(ResourceWritePrecondition)を Step 3 で
+		// 判定した condition と existing から導出する。Step 3 のメモリ判定は「安価な早期弾き
+		// (UX 上の即時 412)」、この DB 側 CAS は「lookup〜書き込みの TOCTOU 窓を閉じる最終
+		// 防波堤」— 役割が違うので二重でも矛盾しない(ports の ConcurrencyConflictError コメント)。
+		//   - must-match: 既存 etag(Step 3 通過 = existing 非 null かつ一致)で etag CAS 更新。
+		//     expected は「今まさに一致を確認した etag」= existing.etag.hex。lookup 後に他者が
+		//     書いていれば DB 側で etag がずれて 0 行 → ConcurrencyConflictError。
+		//   - must-not-exist: 新規作成(create)。並行 create は PK 違反で弾く。
+		//   - must-exist / unconditional: existing の有無で create か overwrite。overwrite は
+		//     クライアントが無条件上書きを要求した経路なので etag CAS を掛けず last-writer-wins。
+		const writePrecondition: ResourceWritePrecondition =
+			condition.kind === "must-match"
+				? { kind: "match", expectedEtag: (existing as CalendarObjectResource).etag.hex }
+				: condition.kind === "must-not-exist"
+					? { kind: "create" }
+					: existing === null
+						? { kind: "create" }
+						: { kind: "overwrite" };
+		await this.uow.saveResource(input.owner, input.collectionId, resource, collection, bounds, writePrecondition);
+
+		return {
+			etag: resource.etag,
+			created: existing === null,
+		};
+	}
+
+	/**
+	 * 既存リソースの更新と、別リソースの新規作成を、両方書くか何も書かないかで行う。
+	 * それぞれの検証は execute と同じ(prepare)で、書き込みだけを1つにまとめる。
+	 */
+	async replaceAndCreate(input: ReplaceAndCreateInput): Promise<void> {
+		const { owner, collectionId, replace, create } = input;
+		const collection = await this.collectionRepo.findById(owner, collectionId);
+		if (!collection) {
+			throw new CollectionNotFoundError(collectionId);
+		}
+		const [replaced, created] = await Promise.all([
+			this.prepare(collection, { owner, collectionId, ics: replace.ics }, resourceUri(replace.resourceUri), { kind: "must-match", etag: replace.etag }),
+			this.prepare(collection, { owner, collectionId, ics: create.ics }, resourceUri(create.resourceUri), { kind: "must-not-exist" }),
+		]);
+		collection.recordChange(created.resource.uri, "created");
+		collection.recordChange(replaced.resource.uri, "modified");
+		await this.uow.replaceAndCreate(owner, collectionId, { ...replaced, expectedEtag: (replaced.existing as CalendarObjectResource).etag.hex }, created, collection);
+	}
+
+	/** Step 2〜5: 条件と内容を検証し、保存する形にする。まだ何も書かない。 */
+	private async prepare(
+		collection: CalendarCollection,
+		input: Pick<PutCalendarObjectInput, "owner" | "collectionId" | "ics" | "policy">,
+		uri: ResourceUri,
+		condition: ETagCondition,
+	): Promise<PreparedResource> {
 		// --- Step 2: 現在のリソース状態を取得(ETag 条件検証 + UID 変更検出に必要) ---
 		const existing = await this.resourceRepo.findByUri(input.owner, input.collectionId, uri);
 
@@ -524,34 +600,6 @@ export class PutCalendarObject {
 				);
 		}
 
-		// --- Step 6: コレクションの変更ログ更新 + 原子的保存(UoW) ---
-		// recordChange でコレクションの状態を進め、その状態を UoW に渡して原子的に書く。
-		const changeKind = existing === null ? "created" : "modified";
-		collection.recordChange(uri, changeKind);
-
-		// S-B (2026-07-16): DB 側 ETag CAS の粒度(ResourceWritePrecondition)を Step 3 で
-		// 判定した condition と existing から導出する。Step 3 のメモリ判定は「安価な早期弾き
-		// (UX 上の即時 412)」、この DB 側 CAS は「lookup〜書き込みの TOCTOU 窓を閉じる最終
-		// 防波堤」— 役割が違うので二重でも矛盾しない(ports の ConcurrencyConflictError コメント)。
-		//   - must-match: 既存 etag(Step 3 通過 = existing 非 null かつ一致)で etag CAS 更新。
-		//     expected は「今まさに一致を確認した etag」= existing.etag.hex。lookup 後に他者が
-		//     書いていれば DB 側で etag がずれて 0 行 → ConcurrencyConflictError。
-		//   - must-not-exist: 新規作成(create)。並行 create は PK 違反で弾く。
-		//   - must-exist / unconditional: existing の有無で create か overwrite。overwrite は
-		//     クライアントが無条件上書きを要求した経路なので etag CAS を掛けず last-writer-wins。
-		const writePrecondition: ResourceWritePrecondition =
-			condition.kind === "must-match"
-				? { kind: "match", expectedEtag: (existing as CalendarObjectResource).etag.hex }
-				: condition.kind === "must-not-exist"
-					? { kind: "create" }
-					: existing === null
-						? { kind: "create" }
-						: { kind: "overwrite" };
-		await this.uow.saveResource(input.owner, input.collectionId, resource, collection, bounds, writePrecondition);
-
-		return {
-			etag: resource.etag,
-			created: existing === null,
-		};
+		return { resource, bounds, existing };
 	}
 }

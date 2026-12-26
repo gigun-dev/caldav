@@ -437,9 +437,11 @@ export class FakeCalendarObjectResourceRepository implements CalendarObjectResou
 	 * 同期的に現在値を覗く(FakeCollectionUnitOfWork の ETag CAS 模倣専用)。
 	 * findByUri は async だが、UoW フェイクの前提条件判定は「書く直前に読み比べる」だけの
 	 * 同期処理にしたいので、ストアを直接読む sync ビューを別に用意する。
+	 * 削除済みは無いものとして返す(D1 側の ETAG_GATE_SQL の deleted_at IS NULL と同じ)。
 	 */
 	peek(owner: PrincipalRef, collectionId: CollectionId, uri: ResourceUri): CalendarObjectResource | undefined {
-		return this.store.get(resourceKey(owner, collectionId, uri));
+		const key = resourceKey(owner, collectionId, uri);
+		return this.isDeleted(key) ? undefined : this.store.get(key);
 	}
 
 	/** 全リソース数(テスト検証用)。 */
@@ -506,6 +508,25 @@ export class FakeCollectionUnitOfWork implements CollectionUnitOfWork {
 		// リソースを保存(bounds も一緒に。D1 実装が同一行へ書くのと同じ扱い)。
 		this.resourceRepo.seed(owner, collectionId, resource, bounds);
 		// コレクション(syncCounter / changeLog 更新済みのはず)を保存。
+		this.collectionRepo.seed(collection);
+	}
+
+	async replaceAndCreate(
+		owner: PrincipalRef,
+		collectionId: CollectionId,
+		replaced: { resource: CalendarObjectResource; bounds: OccurrenceBounds; expectedEtag: string },
+		created: { resource: CalendarObjectResource; bounds: OccurrenceBounds },
+		collection: CalendarCollection,
+	): Promise<void> {
+		// 両方の条件を先に確かめてから書く(D1 の batch と同じく、片方だけは残らない)。
+		this.assertPrecondition(owner, collectionId, replaced.resource.uri, { kind: "match", expectedEtag: replaced.expectedEtag });
+		if ((await this.resourceRepo.findUriByUid(owner, collectionId, created.resource.uid)) !== null) {
+			throw new ConcurrencyConflictError(owner, collectionId); // D1 の calendar_objects_uid_live 違反相当。
+		}
+		await this.resourceRepo.renameGhostAt(owner, collectionId, created.resource.uri);
+		this.assertPrecondition(owner, collectionId, created.resource.uri, { kind: "create" });
+		this.resourceRepo.seed(owner, collectionId, created.resource, created.bounds);
+		this.resourceRepo.seed(owner, collectionId, replaced.resource, replaced.bounds);
 		this.collectionRepo.seed(collection);
 	}
 
