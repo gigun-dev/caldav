@@ -403,6 +403,61 @@ private let varied = calendar(
 	}
 }
 
+@Suite struct EventDragTests {
+	private let day = date("20270104")
+
+	private func drag(_ start: String, _ end: String) throws -> EventDrag {
+		EventDrag(try #require(occurrences(calendar(["DTSTART;TZID=Asia/Tokyo:\(start)", "DTEND;TZID=Asia/Tokyo:\(end)"])).first), device: tokyo)
+	}
+	private func text(_ drag: EventDrag) -> String { [drag.start, drag.end].map { String(Calendar.gregorian(tokyo).iCalendarTime($0).dropFirst(4).dropLast(2)) }.joined(separator: "-") }
+
+	@Test(arguments: [(500.0, "0104T0745-0104T0845"), (5, "0104T0000-0104T0100"), (1435, "0104T2300-0105T0000")]) func 空きを押さえると指を中央にした1時間になる(_ minute: Double, _ expected: String) {
+		#expect(text(EventDrag(around: minute, on: day, device: tokyo)) == expected)
+	}
+
+	@Test func 全体を動かすと長さを保ち15分の刻みに合う() throws {
+		var drag = try drag("20270104T100500", "20270104T114500")
+		#expect(!drag.hasMoved)
+		drag.move(.whole, to: 640, on: day)
+		#expect(text(drag) == "0104T1045-0104T1225" && !drag.changesDay)
+		// 隣の日へ移してもよい。
+		drag.move(.whole, to: 600, on: date("20270105"))
+		#expect(text(drag) == "0105T1000-0105T1140" && drag.changesDay)
+		drag.reset()
+		#expect(!drag.hasMoved && text(drag) == "0104T1005-0104T1145")
+	}
+
+	@Test func 出ている日からは外れない() throws {
+		var drag = try drag("20270104T100000", "20270104T110000")
+		drag.move(.whole, to: 2000, on: day)
+		#expect(text(drag) == "0104T2345-0105T0045")
+		drag.move(.whole, to: -500, on: day)
+		#expect(text(drag) == "0103T2315-0104T0015")
+		#expect(drag.minutes(on: day) == (-45, 15))
+	}
+
+	@Test func つまみは片方の端だけを30分まで縮める() throws {
+		var drag = try drag("20270104T100000", "20270104T110000")
+		drag.move(.end, to: 0, on: day)
+		#expect(text(drag) == "0104T1000-0104T1030")
+		drag.move(.end, to: 3000, on: day)
+		#expect(text(drag) == "0104T1000-0105T0000")
+		drag.move(.start, to: 3000, on: day)
+		#expect(text(drag) == "0104T2330-0105T0000")
+		var short = try self.drag("20270104T100000", "20270104T101500")
+		short.move(.start, to: 700, on: day)
+		#expect(!short.hasMoved)
+	}
+
+	@Test func 動かした日時で保存する() throws {
+		var draft = try open(weekly, at: "20270111T090000"), drag = EventDrag(try #require(draft.occurrence), device: tokyo)
+		drag.move(.whole, to: 600, on: date("20270112"))
+		draft.move(to: drag)
+		#expect(draft.saveScopes == [.this, .following])
+		#expect(shown(draft.saving(.this, now: clock).original?.edited).prefix(2) == ["0104T0900-0104T1000 A", "0112T1000-0112T1100 A"])
+	}
+}
+
 @Suite struct EventStoreTests {
 	private func opened(_ text: String) async throws -> (store: TaskStore, model: CalendarModel) {
 		let store = try TaskStore(path: ":memory:")

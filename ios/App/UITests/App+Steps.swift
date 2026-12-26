@@ -24,6 +24,17 @@ extension XCUIApplication {
 		}
 	}
 
+	/// 予定がサーバーに届くまで待つ。
+	func wait(for server: TestServer, _ message: String, file: StaticString, line: UInt, _ matches: ([String]) -> Bool) async throws {
+		var texts: [String] = []
+		for _ in 0 ..< 20 {
+			texts = try await server.events()
+			if matches(texts) { return }
+			try await Task.sleep(for: .milliseconds(500))
+		}
+		XCTFail("\(message)\n\(texts.joined(separator: "\n"))", file: file, line: line)
+	}
+
 	/// 日の画面の朝 9 時ごろを、画面の中ほどに置く。開いたときの位置は今の時刻で変わり、予定が隠れることがある。
 	func showMorning() {
 		for _ in 0 ..< 3 { swipeDown(velocity: .fast) }
