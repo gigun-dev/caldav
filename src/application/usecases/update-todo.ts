@@ -68,7 +68,7 @@ import {
 	UnsupportedTimeZoneError,
 	type CreateTodoRecurrenceInput,
 } from "./create-todo";
-import { completeRecurringTodo } from "./recurring-completion";
+import { completeRecurringTodo, type RecurringCompletionUnsupportedError } from "./recurring-completion";
 import { nowStampFromDate } from "./now-stamp";
 import type { Task } from "./task-dto";
 import { taskFromVTodo } from "./task-dto";
@@ -177,7 +177,9 @@ export interface UpdateTodoInput {
 	/**
 	 * due が時刻付き("YYYY-MM-DDTHH:MM:SS")のときの IANA タイムゾーン(必須)。create-todo と同じ
 	 * 制約(省略時 DueTimeZoneRequiredError・暗黙 UTC フォールバック禁止・DST ゾーンは
-	 * UnsupportedTimeZoneError)。終日 due / due 除去 / due 省略のときは無視する。
+	 * UnsupportedTimeZoneError)。終日 due / due 除去 / due 省略のときは due の解釈には使わない。
+	 * status:"COMPLETED" で繰り返しを完了するときは、終日・floating の回が過ぎたかもこのゾーンで
+	 * 決める(省略時 "UTC")。
 	 */
 	timeZone?: string;
 	/** PRIORITY(0-9)。0 は「未設定に戻す」(vtodo-patch.ts 参照)。省略時は変更しない。 */
@@ -284,6 +286,8 @@ export type UpdateTodoError =
 	| InvalidTimeZoneError
 	| UnsupportedTimeZoneError
 	| RecurringDueRemovalError
+	// status:"COMPLETED" の繰り返し。
+	| RecurringCompletionUnsupportedError
 	// recurrence 設定/変更(2026-07-15)で create-todo と同じ3エラーを投げうる。
 	| RecurrenceRequiresDueError
 	| RecurrenceCountUntilConflictError
@@ -307,6 +311,8 @@ export class UpdateTodo {
 		private readonly putCalendarObject: PutCalendarObject,
 		private readonly resourceRepo: CalendarObjectResourceRepository,
 		private readonly recurrenceIterator: RecurrenceIterator,
+		// CompleteTodo と同じ理由の時刻注入。
+		private readonly now: () => Date = () => new Date(),
 	) {}
 
 	async execute(input: UpdateTodoInput): Promise<UpdateTodoOutput> {
@@ -316,7 +322,10 @@ export class UpdateTodo {
 		// (lost update にならない)。2回目の競合はそのまま伝播(素の 412 が最後の砦)。
 		// 【反復完了経路(completeRecurringTodo)でもリトライが安全な理由】あちらは snapshot PUT →
 		// master PUT の2段書き込みだが、R-8 で snapshot UID を deterministic 化済みなので、
-		// 途中失敗後の再実行は同じ snapshot URI への冪等 upsert になり二重スナップショットは生まれない。
+		// 途中失敗後の再実行でも二重スナップショットは生まれない。
+		// ⚠️ 2026-12-26 確認: ただし再実行は成功しない。snapshot は must-not-exist なので、2回目は
+		// 「Resource already exists」で止まり master が前進しないまま残る(deterministicSnapshotUid
+		// のコメント参照)。未修正。
 		try {
 			return await this.attemptUpdate(input);
 		} catch (error) {
@@ -431,13 +440,66 @@ export class UpdateTodo {
 			patched = upsertProximityAlarm(patched, input.locationReminder);
 		}
 
-		if (input.status === "COMPLETED") {
+		// 保存する VCALENDAR の組み立て。反復の完了も同じものを土台にする(別々に組むと、片方だけ
+		// VTIMEZONE を同梱し忘れる)。
+		const assemble = (vtodo: Component): Component => {
+			// VCALENDAR.components の対象 VTODO だけを patch 後の Component に差し替える。
+			// 他のサブコンポーネント(VTIMEZONE 等)はそのまま保持する(ロスレス編集の核心)。
+			const vcalendar = looked.resource.payload.raw;
+			let components = vcalendar.components.map((c) => (c === looked.vtodo.raw ? vtodo : c));
+
+			// 時刻付き due に変更したとき、その TZID の VTIMEZONE を VCALENDAR に同梱する(§3.6.5:
+			// TZID 付きプロパティを使うカレンダーは対応する VTIMEZONE を含めるのが前提。create-todo.ts が
+			// buildVTimezone を application 層で呼んで足すのと同じ責務分担 — patchVTodoFields は VTODO 内
+			// だけを触り、VCALENDAR レベルの VTIMEZONE 同梱はここで行う)。
+			// 【重複回避】同 TZID の VTIMEZONE が既にあれば足さない(iOS 発の既存タイムゾーンや、
+			// 同ゾーン内での時刻変更で二重に積まないため)。TZID の照合は VTIMEZONE の TZID プロパティ値で行う。
+			if (parsed.dueVTimezone !== undefined) {
+				const newTzid = parsed.dueVTimezone.properties.find((p) => p.name === "TZID")?.value;
+				const alreadyPresent = components.some(
+					(c) => c.name === "VTIMEZONE" && c.properties.find((p) => p.name === "TZID")?.value === newTzid,
+				);
+				if (!alreadyPresent) {
+					// VTIMEZONE は VCALENDAR の先頭寄り(他コンポーネントより前)に置くのが慣例だが、RFC 5545 は
+					// 順序に意味を課さない(§3.6)。既存構造をなるべく乱さないため単純に末尾へ追加する
+					// (serialize/parse の往復は順序を保存するだけで、iOS の解釈も順序非依存)。
+					components = [...components, parsed.dueVTimezone];
+				}
+			}
+
+			// 孤立 VTIMEZONE の掃除(patch 経路限定、pruneUnreferencedVTimezones の JSDoc 参照)。
+			// due/recurrence 除去などで TZID 参照が無くなった VTIMEZONE(本番検証で確認した
+			// VTIMEZONE:Asia/Tokyo の取り残しケース)をここで一度だけ間引く。上の VTIMEZONE 追加
+			// (時刻付き due への変更)より後に置くことで、今まさに追加した VTIMEZONE を誤って
+			// 消してしまう競合を避ける(追加した TZID は当然 DTSTART/DUE から参照されているので
+			// 実際には消されないが、処理順を明示しておく)。
+			components = [...pruneUnreferencedVTimezones(components)];
+			return { ...vcalendar, components };
+		};
+
+		// もう完了している繰り返しに status:"COMPLETED" を付けた更新は、完了としては何もしない。ほかに
+		// 変えるものがあれば普通の更新として書く(ここで completeRecurringTodo へ渡すと、何も書かずに
+		// 返るので、題名などの変更が黙って消える)。
+		const isRecurring = patched.properties.some((p) => p.name === "RRULE");
+		const alreadyCompletedRecurring =
+			isRecurring && patched.properties.find((p) => p.name === "STATUS")?.value.toUpperCase() === "COMPLETED";
+		const changesFields = [
+			input.title,
+			input.notes,
+			input.location,
+			input.due,
+			input.priority,
+			input.recurrence,
+			input.locationReminder,
+		].some((value) => value !== undefined);
+
+		if (input.status === "COMPLETED" && !(alreadyCompletedRecurring && changesFields)) {
 			// CompleteTodo と同じ不変条件(反復 VTODO は単純な STATUS:COMPLETED では完了させない)を
-			// ここでも守る(入力コメント参照)。lookupTodo が返す vtodo は patch 前の生 Component
-			// レンズなので、rrule の有無はここで判定する(patchVTodoFields は RRULE に触れないので
-			// looked.vtodo.rrule の判定結果は patched 後も変わらない)。
-			if (looked.vtodo.rrule !== undefined) {
-				// D4 モデルへ委譲する(②-c)。patched(他フィールドの patch 済み Component)を
+			// ここでも守る(入力コメント参照)。RRULE の有無は patch 後の Component で見る:
+			// recurrence の設定/除去を同じ呼び出しで指定できるので、patch 前で判定すると
+			// 「繰り返しを付けて完了」がマスター全体の完了になり、「繰り返しをやめて完了」が失敗する。
+			if (isRecurring) {
+				// 反復の完了へ委譲する(②-c)。patched(他フィールドの patch 済み Component)を
 				// masterVtodo として渡すことで、「due を伸ばして完了」のような複合操作でも
 				// フィールド更新がスナップショット/前進後マスターの両方に反映される
 				// (recurring-completion.ts の入力コメント参照)。completeRecurringTodo が
@@ -445,52 +507,28 @@ export class UpdateTodo {
 				// ここで直接 return する。
 				const { task } = await completeRecurringTodo(
 					{ putCalendarObject: this.putCalendarObject, recurrenceIterator: this.recurrenceIterator },
-					{ owner: input.owner, collectionId, looked, masterVtodo: patched, now: nowStampFromDate(new Date()) },
+					{
+						owner: input.owner,
+						collectionId,
+						looked,
+						masterVtodo: patched,
+						vcalendar: assemble(patched),
+						now: nowStampFromDate(this.now()),
+						timeZone: input.timeZone,
+					},
 				);
 				// 反復 D4 経路でも before は添える(呼び出し側 status:"COMPLETED" では before を
 				// 使わないが、契約の一貫性のため全 return 経路で返す)。
 				return { task, before };
 			}
-			patched = applyCompletion(patched, nowStampFromDate(new Date()));
+			patched = applyCompletion(patched, nowStampFromDate(this.now()));
 		} else if (input.status === "NEEDS-ACTION") {
 			patched = applyReopen(patched);
 		}
 
-		patched = stampUpdate(patched, nowStampFromDate(new Date()));
+		patched = stampUpdate(patched, nowStampFromDate(this.now()));
 
-		// VCALENDAR.components の対象 VTODO だけを patch 後の Component に差し替える。
-		// 他のサブコンポーネント(VTIMEZONE 等)はそのまま保持する(ロスレス編集の核心)。
-		const vcalendar = looked.resource.payload.raw;
-		let components = vcalendar.components.map((c) => (c === looked.vtodo.raw ? patched : c));
-
-		// 時刻付き due に変更したとき、その TZID の VTIMEZONE を VCALENDAR に同梱する(§3.6.5:
-		// TZID 付きプロパティを使うカレンダーは対応する VTIMEZONE を含めるのが前提。create-todo.ts が
-		// buildVTimezone を application 層で呼んで足すのと同じ責務分担 — patchVTodoFields は VTODO 内
-		// だけを触り、VCALENDAR レベルの VTIMEZONE 同梱はここで行う)。
-		// 【重複回避】同 TZID の VTIMEZONE が既にあれば足さない(iOS 発の既存タイムゾーンや、
-		// 同ゾーン内での時刻変更で二重に積まないため)。TZID の照合は VTIMEZONE の TZID プロパティ値で行う。
-		if (parsed.dueVTimezone !== undefined) {
-			const newTzid = parsed.dueVTimezone.properties.find((p) => p.name === "TZID")?.value;
-			const alreadyPresent = components.some(
-				(c) => c.name === "VTIMEZONE" && c.properties.find((p) => p.name === "TZID")?.value === newTzid,
-			);
-			if (!alreadyPresent) {
-				// VTIMEZONE は VCALENDAR の先頭寄り(他コンポーネントより前)に置くのが慣例だが、RFC 5545 は
-				// 順序に意味を課さない(§3.6)。既存構造をなるべく乱さないため単純に末尾へ追加する
-				// (serialize/parse の往復は順序を保存するだけで、iOS の解釈も順序非依存)。
-				components = [...components, parsed.dueVTimezone];
-			}
-		}
-
-		// 孤立 VTIMEZONE の掃除(patch 経路限定、pruneUnreferencedVTimezones の JSDoc 参照)。
-		// due/recurrence 除去などで TZID 参照が無くなった VTIMEZONE(本番検証で確認した
-		// VTIMEZONE:Asia/Tokyo の取り残しケース)をここで一度だけ間引く。上の VTIMEZONE 追加
-		// (時刻付き due への変更)より後に置くことで、今まさに追加した VTIMEZONE を誤って
-		// 消してしまう競合を避ける(追加した TZID は当然 DTSTART/DUE から参照されているので
-		// 実際には消されないが、処理順を明示しておく)。
-		components = [...pruneUnreferencedVTimezones(components)];
-
-		const newVcalendar: Component = { ...vcalendar, components };
+		const newVcalendar = assemble(patched);
 		const ics = serialize(newVcalendar);
 
 		const result = await this.putCalendarObject.execute({

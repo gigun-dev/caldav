@@ -41,7 +41,8 @@ describe("UpdateTodo", () => {
 		uow = new FakeCollectionUnitOfWork(resourceRepo, collectionRepo);
 		const putCalendarObject = new PutCalendarObject(collectionRepo, resourceRepo, uow, TEST_RECURRENCE_ITERATOR);
 		createTodo = new CreateTodo(putCalendarObject);
-		updateTodo = new UpdateTodo(putCalendarObject, resourceRepo, TEST_RECURRENCE_ITERATOR);
+		// 反復の次の回は「今」で決まるので、フィクスチャの最初の回(07-12 21:10 JST)より前に固定する。
+		updateTodo = new UpdateTodo(putCalendarObject, resourceRepo, TEST_RECURRENCE_ITERATOR, () => new Date("2026-07-12T11:13:59Z"));
 
 		collectionRepo.seed(makeTestCollection(TEST_OWNER, "tasks", { supportedComponents: ["VTODO"] }));
 	});

@@ -443,6 +443,10 @@ COMPLETED)」を実装する**(拒否ではなく iOS 忠実に)。
 > マスターをその場で COMPLETED にする**(DTSTART/DUE も RRULE も不変)。期限を過ぎた回からは**今より後の最初の回**へ進み、
 > COUNT は完了ごとに 1 減る。詳細は [19](19-ios-client-recurring-completion.md)。サーバー側の実装は、まだ合わせていない。
 >
+> **2026-12-26 追記**: サーバーの完了(`complete-todo` と `update-todo` の COMPLETED)を 19 に合わせた。上の 2 段落の
+> 「`seriesEnded`」「常に 2 PUT」は、今の実装ではない。最終回は 1 PUT で、控えは作らない。直後の COUNT の推定も
+> 使っていない(最終回は `RRULE` を書き換えない)。
+>
 > **COUNT 最終回の RRULE 扱いは実機未検証の推定**: 今回実機実測できたのは UNTIL 系列のみで、
 > COUNT 由来で今回が最後だった occurrence(`rrule.count <= 1`)の RRULE 書き戻しは、UNTIL 系列と
 > 平仄を合わせて「count を減算せず不変に保つ」という推定を採用している(可逆な判断。

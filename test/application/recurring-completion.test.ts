@@ -41,6 +41,8 @@ class RecordingPutCalendarObject extends PutCalendarObject {
 }
 
 const COLLECTION_ID = mkCollectionId("tasks");
+// フィクスチャの最初の回(07-12 21:10 JST)より前の「今」。次の回は今より後の期日から選ぶので固定する。
+const NOW = nowStampFromDate(new Date("2026-07-12T11:13:59Z"));
 
 describe("completeRecurringTodo", () => {
 	let collectionRepo: FakeCalendarCollectionRepository;
@@ -69,7 +71,7 @@ describe("completeRecurringTodo", () => {
 
 		const { task } = await completeRecurringTodo(
 			{ putCalendarObject: recordingPut, recurrenceIterator: TEST_RECURRENCE_ITERATOR },
-			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 		);
 
 		expect(recordingPut.calls).toHaveLength(2);
@@ -83,24 +85,19 @@ describe("completeRecurringTodo", () => {
 		expect(task.status).toBe("COMPLETED");
 	});
 
-	// 2026-07-13 V8 本番実機実測: 最終 occurrence 完了時も iOS は「スナップショット作成 +
-	// マスターを UNTIL 越えの次の生ステップへ前進 + STATUS:COMPLETED」を行う(旧仕様の
-	// 「前進先が無いので1 PUTのみ・マスターへ直接完了」という想定は誤りだった)。均一化した
-	// 2 PUT モデルに合わせてこのテストを差し替える。
-	it("最終 occurrence(UNTIL 越え)の場合: PUT は2回(スナップショット + 前進したマスター)、マスターは STATUS:COMPLETED", async () => {
-		// UNTIL の直前(7/26)まで進めた状態を作り、そこから完了させると「次の生ステップ(8/1)へ
-		// 前進しつつ最終回扱い」になる状況を作る(セットアップ自体は旧テストのものを流用できる)。
+	// 次の回が無い最後の回は、単発の完了と同じ(docs/modeling/19 §1)。
+	it("最後の回(UNTIL の手前)の場合: PUT は1回だけ、マスターを日時そのままで完了にする", async () => {
+		// UNTIL 前の最後の回(7/26)まで進めた状態を作る。
 		await seedRecurringMaster();
 		let looked = await lookupTodo(resourceRepo, TEST_OWNER, COLLECTION_ID, "64F062E0-AF06-411E-8AC2-ABDFC8576159");
 		if (looked === null) throw new Error("setup failed");
 
-		// 4回前進(7/18→7/19→7/25→7/26)させて「次は UNTIL 越え」の状態のマスターを作り、
-		// それを resourceRepo に上書き保存してから最後の完了を試みる。
+		// 4回前進(7/18→7/19→7/25→7/26)させる。次の候補 8/1 は UNTIL を越える。
 		const plainPut = new PutCalendarObject(collectionRepo, resourceRepo, uow, TEST_RECURRENCE_ITERATOR);
 		for (let i = 0; i < 4; i++) {
 			const { task } = await completeRecurringTodo(
 				{ putCalendarObject: plainPut, recurrenceIterator: TEST_RECURRENCE_ITERATOR },
-				{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+				{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 			);
 			void task;
 			looked = await lookupTodo(resourceRepo, TEST_OWNER, COLLECTION_ID, "64F062E0-AF06-411E-8AC2-ABDFC8576159");
@@ -111,28 +108,26 @@ describe("completeRecurringTodo", () => {
 		recordingPut.calls.length = 0;
 		const { task } = await completeRecurringTodo(
 			{ putCalendarObject: recordingPut, recurrenceIterator: TEST_RECURRENCE_ITERATOR },
-			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 		);
 		const after = await resourceRepo.findAllInCollection(TEST_OWNER, COLLECTION_ID);
 
-		// 常に2 PUT(スナップショット must-not-exist → 前進マスター must-match)。
-		expect(recordingPut.calls).toHaveLength(2);
-		expect(recordingPut.calls[0]!.condition).toEqual({ kind: "must-not-exist" });
-		expect(recordingPut.calls[0]!.resourceUri).not.toBe(looked.resourceUri);
-		expect(recordingPut.calls[1]!.condition).toEqual({ kind: "must-match", etag: looked.etag.hex });
-		expect(recordingPut.calls[1]!.resourceUri).toBe(looked.resourceUri);
-		expect(after.length).toBe(before.length + 1); // 完了スナップショットが1件増える。
+		expect(recordingPut.calls).toHaveLength(1);
+		expect(recordingPut.calls[0]!.condition).toEqual({ kind: "must-match", etag: looked.etag.hex });
+		expect(recordingPut.calls[0]!.resourceUri).toBe(looked.resourceUri);
+		expect(after.length).toBe(before.length); // スナップショットは増えない。
 
-		// 返る Task はスナップショット(完了済み)。
+		// 返る Task はマスター自身(完了済み)。
+		expect(task.id).toBe("64F062E0-AF06-411E-8AC2-ABDFC8576159");
 		expect(task.completed).toBe(true);
-		expect(task.status).toBe("COMPLETED");
 
-		// マスター自身(元 UID)も STATUS:COMPLETED になり、DTSTART/DUE は UNTIL 越えの
-		// 次の生ステップ(8/1)へ前進している。
 		const masterLooked = await lookupTodo(resourceRepo, TEST_OWNER, COLLECTION_ID, "64F062E0-AF06-411E-8AC2-ABDFC8576159");
 		if (masterLooked === null) throw new Error("master re-lookup failed");
+		const value = (name: string) => masterLooked.vtodo.raw.properties.find((p) => p.name === name)?.value;
 		expect(masterLooked.vtodo.status).toBe("COMPLETED");
-		expect(masterLooked.vtodo.raw.properties.find((p) => p.name === "DUE")?.value).toBe("20260801T211000");
+		expect(value("DUE")).toBe("20260726T211000");
+		expect(value("RRULE")).toBe(looked.vtodo.raw.properties.find((p) => p.name === "RRULE")?.value);
+		expect(masterLooked.vtodo.raw.components).toEqual(looked.vtodo.raw.components); // VALARM も動かさない。
 	});
 
 	it("PUT(b) が ETagConditionError を投げる場合: (a) は実行済みでエラーが伝播する(握りつぶさない)", async () => {
@@ -155,7 +150,7 @@ describe("completeRecurringTodo", () => {
 		await expect(
 			completeRecurringTodo(
 				{ putCalendarObject: recordingPut, recurrenceIterator: TEST_RECURRENCE_ITERATOR },
-				{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+				{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 			),
 		).rejects.toBeInstanceOf(ETagConditionError);
 
@@ -173,7 +168,7 @@ describe("completeRecurringTodo", () => {
 
 		await completeRecurringTodo(
 			{ putCalendarObject: recordingPut, recurrenceIterator: TEST_RECURRENCE_ITERATOR },
-			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, now: nowStampFromDate(new Date()) },
+			{ owner: TEST_OWNER, collectionId: COLLECTION_ID, looked, masterVtodo: looked.vtodo.raw, vcalendar: looked.resource.payload.raw, now: NOW },
 		);
 
 		const snapshotCall = recordingPut.calls[0]!;

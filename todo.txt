@@ -41,4 +41,6 @@
 (B) 2026-12-25 期日の通知を自作アプリでも鳴らす(純正と二重に鳴らさない決め方を含む) +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0084
 (C) 2026-12-25 詳細画面にカスタムの繰り返し・時間帯の選択・リストの移動を足す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0085
 (D) 2026-12-25 詳細画面に場所の通知を足す(位置情報の許可と監視) +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0086
-(B) 2026-12-25 サーバーのチャットからの繰り返しの完了を純正に合わせる(最後の回は控えを作らずその場で完了、期限切れは今より後の回へ進む) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0087
+(B) 2026-12-26 繰り返しの完了で 2 つ目の保存が失敗しても、やり直せるようにする(今は控えの保存が Resource already exists で断られ、次の回へ進めない) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0094
+(C) 2026-12-26 2/29 始まりの毎年と、2 月 30 日を指す毎月の繰り返しを正しく計算する(ical.js は 3/1 にずらす、計算が終わらない) +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0095
+(C) 2026-12-26 夏時間で存在しない時刻の回を、RFC 5545 §3.3.10 のとおり飛ばす +caldav @unattended see:docs/modeling/19-ios-client-recurring-completion.md by:claude id:0096

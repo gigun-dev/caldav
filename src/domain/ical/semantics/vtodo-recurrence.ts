@@ -9,15 +9,18 @@
 // STATUS:NEEDS-ACTION のまま残す」という2リソースモデルを取る。このファイルはその2つの
 // 変換をそれぞれ独立した純関数として提供する(オーケストレーション — 2 PUT の実行順序 —は
 // application/usecases/recurring-completion.ts の責務。ここでは Component の変換のみ)。
+// 次の回がもう無い(最後の回)ときは2リソースにせず、マスターをその場で完了にする
+// (純正の実測。仕様は docs/modeling/19 §1)。
 //
 // 【なぜ2つの関数を分けるか】
 // buildCompletionSnapshot と advanceMasterToNextOccurrence は「同じ入力(マスター VTODO)から
 // 別々の出力を作る」独立した変換であり、互いの結果に依存しない(advance の結果を snapshot が
 // 必要とすることはなく、その逆もない)。1関数に混ぜると「スナップショットを作る条件」と
 // 「マスターを前進できるか」という異なる関心がテストしにくい形で結合する。
-// recurring-completion.ts が両方を常に呼ぶ(2026-07-13 V8 実機実測より前は「advance が
-// exhausted なら1 PUT」という分岐があったが、実機は最終回もスナップショットを作ることが
-// 判明したため均一化した。下記 AdvanceResult のコメント参照)。
+// recurring-completion.ts は先に advance を呼び、"advanced" のときだけスナップショットも作る。
+// 2026-07-13 に「最終回もスナップショットを作って前進する」へ均一化したが、根拠にした記録は
+// このサーバー自身がチャットから完了した項目で、純正の動きではなかった(2026-12-25 に
+// iOS 27.3 の純正で実測し直した。docs/modeling/19 §1)。
 //
 // 【iterator/zoneOf/uid/now をすべて引数注入にする理由】
 // このファイルは domain/ical 層(オニオンの最内層)に置く。RecurrenceIterator は
@@ -31,14 +34,21 @@ import type { Component } from "../structure/types";
 import { removeProperty, upsertProperty } from "../structure/edit";
 import { applyCompletion, shiftAbsoluteAlarmTriggers } from "./vtodo-patch";
 import type { NowStamp } from "./vtodo-stamp";
-import { firstProp, isCalDateTime, parseDateOrDateTime, rawValue } from "./helpers";
+import { allProps, firstProp, isCalDateTime, parseDateOrDateTime, rawValue } from "./helpers";
 import type { CalDate } from "../values/cal-date";
 import { formatCalDate } from "../values/cal-date";
 import type { CalDateTime } from "../values/cal-date-time";
-import { formatCalDateTime, toEpochMillis } from "../values/cal-date-time";
-import type { RecurrenceRule, RecurUntil } from "../values/recurrence-rule";
+import { formatCalDateTime } from "../values/cal-date-time";
+import type { RecurrenceRule } from "../values/recurrence-rule";
 import { formatRecurrenceRule, parseRecurrenceRule } from "../values/recurrence-rule";
-import { calDateStartEpochMillis, calDateTimeToEpochMillis } from "../timezone";
+import {
+	exdateEpochsOf,
+	instantOfDateValue,
+	reconstructCalDateTime,
+	ruleWithoutUntilForIterator,
+	untilEpochOf,
+	wallFieldsOf,
+} from "../recurrence/expansion";
 import type { RecurrenceIterator, RecurrenceWallClockFields } from "../recurrence/iterator-port";
 
 // ---------------------------------------------------------------------------
@@ -65,7 +75,7 @@ export interface CompletionSnapshotIds {
  * マスター VTODO の「現在の occurrence」を完了扱いにしたスナップショット Component を作る。
  *
  * 【fixture 突合せで確定した変換内容(test/domain/ical/fixtures/real-ios/ の2本)】
- * 1. RRULE/RDATE/EXDATE を除去する(スナップショットは単発 VTODO — この UC は VTODO の
+ * 1. RRULE/RDATE/EXDATE と X-APPLE-SORT-ORDER を除去する(スナップショットは単発 VTODO — この UC は VTODO の
  *    RDATE/EXDATE を書き込む経路を持たないため通常は無いはずだが、ロスレス往復で稀に
  *    紛れ込んだ場合に備えて明示的に除去する)。
  * 2. UID をこのスナップショット専用の新 UID に差し替える(マスターの UID とは別物になる —
@@ -89,6 +99,9 @@ export function buildCompletionSnapshot(masterVtodo: Component, ids: CompletionS
 	out = removeProperty(out, "RRULE");
 	out = removeProperty(out, "RDATE");
 	out = removeProperty(out, "EXDATE");
+	// 純正の控えは並び順を書かない(docs/modeling/19 §1)。写すと、一覧でマスターと同じ順位の
+	// 項目が2つできる。
+	out = removeProperty(out, "X-APPLE-SORT-ORDER");
 
 	// --- 2: UID 差し替え -----------------------------------------------------------
 	out = upsertProperty(out, "UID", ids.uid);
@@ -125,201 +138,191 @@ export function buildCompletionSnapshot(masterVtodo: Component, ids: CompletionS
 }
 
 // ---------------------------------------------------------------------------
-// advanceMasterToNextOccurrence — マスターの DTSTART/DUE を次の occurrence へ前進させる
+// advanceMasterToNextOccurrence — マスターの DTSTART/DUE を次の回へ前進させる
 // ---------------------------------------------------------------------------
 
 /**
- * 【2026-07-13 V8 本番実機実測で確定した契約(旧 "exhausted" 分岐からの変更)】
- * 旧仕様は「UNTIL を越えた/COUNT が尽きた」場合に "exhausted" を返し、呼び出し側は前進を
- * 諦めてマスターへその場 applyCompletion していた(スナップショット無し・1 PUT)。
- * しかし本番実機(iOS 26.5・FREQ=DAILY;UNTIL・2 occurrence を最後まで完了)を見たところ、
- * iOS は**最終 occurrence でも**完了スナップショットを作り、かつマスターの DTSTART/DUE を
- * 「UNTIL/COUNT を無視した次の生ステップ」へ前進させ、その上で STATUS:COMPLETED を立てていた
- * (RRULE は UNTIL 込みで不変)。つまり「前進できるかどうか」の分岐点は UNTIL/COUNT ではなく
- * 「iterate() が次の壁時計候補を1件も返せない(病的ケース)かどうか」だけになる。
+ * 完了したマスターがどうなるか(仕様は docs/modeling/19 §1・§3。純正の iOS 27.3 で実測)。
  *
- * - "advanced": 常に「次の生ステップ」(UNTIL/COUNT を無視して FREQ 上あり得る次の候補)へ
- *   前進した結果。`seriesEnded` は「この生ステップが UNTIL を越えた、または今回の occurrence が
- *   COUNT 上の最後だった」ことを示すフラグで、STATUS をどちらにすべきか(NEEDS-ACTION か
- *   COMPLETED か)は呼び出し側(recurring-completion.ts)がこのフラグを見て決める。
- *   この関数自身はもう STATUS を決めない(下記の責務分離コメント参照)。
- * - "no-next-step": 1000 件走査しても次の生ステップが1件も見つからなかった病的ケースのみ
- *   (BYxxx の組み合わせが不整合で実質的に「二度と発生しない」RRULE 等)。実機でこの経路が
- *   踏まれる状況は想定していない(理論上の保険)。呼び出し側はこのときだけ前進を諦め、
- *   その場 applyCompletion するフォールバックを取る。
+ * - "advanced": DTSTART/DUE を次の回へ進めた。次の回とは「今の回より後で、期日が今より後の、
+ *   最初の回」。期限を過ぎた回は飛ばし、早めに完了しても1回分だけ進む。
+ * - "last": 次の回が無い(UNTIL を越える・COUNT<=1・規則がもう回を生まない)。呼び出し側は
+ *   マスターをその場で完了にする。日時も RRULE も変えないので、ここは Component を返さない。
+ * - "unsupported": 進めると残りの回が失われる、または次の回を決められない。呼び出し側は
+ *   何も書かずに断る。
+ *
+ * 【2026-07-13〜の旧契約を捨てた理由】旧実装は常に「次の生ステップ」へ1つだけ前進し、最終回も
+ * UNTIL を越えた日へ前進させて seriesEnded フラグを返していた。根拠の実機記録は、このサーバーが
+ * チャットから完了した項目を見たもので、純正の PUT ではなかった(docs/modeling/19 §1)。
  */
 export type AdvanceResult =
-	| { readonly kind: "advanced"; readonly vtodo: Component; readonly seriesEnded: boolean }
-	| { readonly kind: "no-next-step" };
+	| { readonly kind: "advanced"; readonly vtodo: Component }
+	| { readonly kind: "last" }
+	| { readonly kind: "unsupported"; readonly reason: string };
+
+export interface AdvanceOptions {
+	/** zoned の TZID → IANA 名の解決(zoneResolverFor で組み立てたものを渡す)。 */
+	readonly zoneOf: (tzid: string) => string;
+	/**
+	 * floating/DATE を解釈するゾーン。終日の「今日はもう過ぎた」はこのゾーンの日付で決まるので、
+	 * 利用者のゾーンが分かるなら必ず渡す。
+	 */
+	readonly floatingTimeZone: string;
+	/** 今(epoch ミリ秒)。 */
+	readonly nowMillis: number;
+}
 
 /**
- * 「次候補を探すために消費する iterate() の壁時計フィールド数」の上限。COUNT も UNTIL も
- * 現実的な範囲に収まっていれば数件で見つかるはずだが、病的な BYxxx の組み合わせ
- * (例: BYMONTHDAY=31;FREQ=MONTHLY で該当月がほぼ無い等)が「次の1件」を見つけるまでに
- * 大量の壁時計を要求してくるケースへの保険。定数名・値そのものに RFC 上の根拠は無い
- * (Fable 設計メモの「保険」という位置づけそのまま)。
+ * iterator から受け取る壁時計の上限。期限を長く過ぎた回は1つずつ読み飛ばすので、大きく取る
+ * (毎日で約270年分、毎時で約11年分)。超えたら「次が無い」とは扱わず断る — 打ち切りを
+ * 最後の回とみなすと、残りの回が黙って消える。
  */
-const MAX_ADVANCE_SCAN = 1000;
+const MAX_ADVANCE_SCAN = 100_000;
 
 /**
- * マスター VTODO の DTSTART/DUE を「現在の DTSTART より後の最初の occurrence」へ前進させる。
+ * 壁時計の差だけで「確実に範囲外」と言うための余裕。ゾーンのずれは1日に満たないので2日あれば足りる。
+ * 読み飛ばす回のたびに Intl でゾーン変換すると Workers の CPU 時間を使い切るため、近くまで来てから
+ * 厳密に比べる。
+ */
+const ZONE_MARGIN_MILLIS = 2 * 24 * 60 * 60 * 1000;
+
+/**
+ * マスター VTODO の DTSTART/DUE を次の回へ前進させる。
  *
- * 【展開規約は expansion.ts(RecurrenceExpansion)と同一だが、ここでは複製する】
- * expansion.ts の instantOfDateValue/wallFieldsOf/reconstructCalDateTime/
- * ruleWithoutBoundsForIterator/untilEpochOf は非公開(export されていない)関数で、
- * G-1/G-2 の完成物(expansion.ts)は変更しない方針(CLAUDE.md 準拠のタスク指示)のため、
- * このファイル内に同じロジックをそのまま複製する(calendarDaysBetween を独自複製した
- * expansion.ts 自身の前例と同じ判断)。壁時計のまま列挙し、UTC 化は個別に行う鉄則
- * (expansion.ts 冒頭コメント)もここで踏襲する。
+ * 壁時計のまま列挙して回ごとに UTC 化する鉄則は expansion.ts と同じ。INTERVAL の並びは、
+ * 現在の DTSTART を起点に列挙することで崩れない(飛ばしても2週間ごとは2週間ごとのまま)。
  *
- * @param masterVtodo    前進対象のマスター VTODO(RRULE を持つ前提)。
- * @param iterator       RRULE 反復 port(DI)。
- * @param zoneOf         zoned の TZID → IANA 名の解決(zoneResolverFor で組み立てたものを渡す)。
- * @param floatingTimeZone floating/DATE を解釈するゾーン。既定 "UTC"(PUT 時点の確定設計に揃える)。
+ * @param masterVtodo 前進対象のマスター VTODO(RRULE を持つ前提)。
+ * @param iterator    RRULE 反復 port(DI)。
  */
 export function advanceMasterToNextOccurrence(
 	masterVtodo: Component,
 	iterator: RecurrenceIterator,
-	zoneOf: (tzid: string) => string,
-	floatingTimeZone = "UTC",
+	opts: AdvanceOptions,
 ): AdvanceResult {
-	const dtstartProp = firstProp(masterVtodo, "DTSTART");
-	if (dtstartProp === undefined) {
-		// DTSTART は VTODO の RRULE 前進に必須(§3.6.2 の RRULE 使用は DTSTART 前提)。
-		// 呼び出し側(recurring-completion.ts)は rrule ありの VTODO でしか呼ばない契約なので、
-		// ここに来るのは壊れたデータ。expansion.ts の同種の throw に倣う。
-		throw new Error("advanceMasterToNextOccurrence: VTODO has no DTSTART");
-	}
-	const dtstart = parseDateOrDateTime(dtstartProp);
-
 	const rruleRaw = rawValue(masterVtodo, "RRULE");
 	if (rruleRaw === undefined) {
+		// 呼び出し側は RRULE ありの VTODO でしか呼ばない契約。
 		throw new Error("advanceMasterToNextOccurrence: VTODO has no RRULE");
 	}
 	const rrule = parseRecurrenceRule(rruleRaw);
+	// 2つ目以降の RRULE の回は、先頭だけを列挙すると失われる(§3.8.5.3 は1つにせよと勧めるが、来ることはある)。
+	if (allProps(masterVtodo, "RRULE").length > 1) {
+		return { kind: "unsupported", reason: "it has more than one RRULE" };
+	}
 
-	const instantOpts = { zoneOf, floatingTimeZone };
-	const currentEpoch = instantOfDateValue(dtstart, instantOpts);
-
+	// RDATE の回は RRULE の列挙に現れないので、RRULE だけで前進すると失われる(§3.8.5.2)。
+	// COUNT=1 でも RDATE の回は残りうるため、最後の回の判定より先に見る。
+	if (firstProp(masterVtodo, "RDATE") !== undefined) {
+		return { kind: "unsupported", reason: "it has extra dates (RDATE)" };
+	}
+	// DTSTART が無ければ DUE を起点にする(自作クライアント Recurrence.swift と同じ)。RFC 上は
+	// RRULE に DTSTART が必須(§3.8.2.4)だが、外から来たデータで完了できなくする理由は無い。
+	const startProp = firstProp(masterVtodo, "DTSTART") ?? firstProp(masterVtodo, "DUE");
+	if (startProp === undefined) {
+		return { kind: "unsupported", reason: "it has neither DTSTART nor DUE" };
+	}
+	const dtstart = parseDateOrDateTime(startProp);
+	const dueProp = firstProp(masterVtodo, "DUE");
+	const due = dueProp !== undefined ? parseDateOrDateTime(dueProp) : dtstart;
 	const isDate = !isCalDateTime(dtstart);
-	// UNTIL だけでなく COUNT も除いた「生の」ルールを iterator に渡す(下記関数コメント参照)。
-	// COUNT 付きのまま渡すと、最終 occurrence(COUNT=1 が消費し切った状態)の完了時に iterator が
-	// 「もう1件も返せない」状態になり、"次の生ステップ" を探せなくなってしまう
-	// (2026-07-13 V8 実機実測で「最終回も前進する」ことが確定したため、この除去が必須になった)。
-	const ruleForIterator = ruleWithoutBoundsForIterator(rrule, isDate);
-	const untilEpoch = rrule.until !== undefined ? untilEpochOf(rrule.until, instantOpts) : undefined;
-	const dtstartFields = wallFieldsOf(dtstart);
+	// 値型が違うと DUE-DTSTART の差が決まらず、下の計算では DUE の時刻が黙って落ちる(§3.8.2.3 は
+	// 同じ値型を MUST とする)。
+	if (isDate === isCalDateTime(due)) {
+		return { kind: "unsupported", reason: "DTSTART and DUE have different value types" };
+	}
+	// COUNT は「残りの回数」。今回が最後。
+	if (rrule.count !== undefined && rrule.count <= 1) return { kind: "last" };
+	const instantOpts = { zoneOf: opts.zoneOf, floatingTimeZone: opts.floatingTimeZone };
+	const instant = (v: CalDate | CalDateTime): number => instantOfDateValue(v, instantOpts);
 
-	// --- 次候補の探索(先頭は dtstart 自身。currentEpoch より真に大きい最初の値を採用) -----
-	let nextLocal: CalDate | CalDateTime | undefined;
-	let nextEpoch = 0;
+	// 【DUE-DTSTART の壁時計差を保つ】純正は開始を期日と同じにするが、触っていない内容は変えない
+	// (docs/modeling/19 §3)。
+	// 【TZID 相違の限界】DUE と DTSTART が異なる TZID を持つ病的なケースでは、この
+	// 「壁時計フィールドをそのまま Date.UTC の暦カウンタとして差分を取る」計算は本来の経過時間と
+	// ズレうる。iOS は同一 TZID で送るのが通例なので対応しない。
+	const dueGapMillis = wallClockMillis(due) - wallClockMillis(dtstart);
+
+	const currentEpoch = instant(dtstart);
+	const untilEpoch = rrule.until !== undefined ? untilEpochOf(rrule.until, instantOpts) : undefined;
+	// 除いた回は存在しない(RFC 5545 §3.8.5.1)。純正は無視して進むが、合わせない(docs/modeling/19 §3)。
+	const excluded = exdateEpochsOf(allProps(masterVtodo, "EXDATE"), instantOpts);
+
+	// COUNT は iterator に渡さない。COUNT は「残りの回数」として完了1回につき1だけ減らす扱いで、
+	// 飛ばした回の分は減らさない(docs/modeling/19 §1: COUNT=3 で3日過ぎていても COUNT=2)。
+	const { count: _count, ...uncounted } = rrule;
+	const ruleForIterator = ruleWithoutUntilForIterator(uncounted, isDate);
+
+	let next: { start: CalDate | CalDateTime; due: CalDate | CalDateTime; epoch: number } | undefined;
 	let scanned = 0;
-	for (const wf of iterator.iterate(ruleForIterator, dtstartFields, isDate)) {
-		if (scanned >= MAX_ADVANCE_SCAN) break;
-		scanned++;
-		const localValue = isDate ? { year: wf.year, month: wf.month, day: wf.day } : reconstructCalDateTime(dtstart as CalDateTime, wf);
-		const epoch = instantOfDateValue(localValue, instantOpts);
-		if (epoch <= currentEpoch) continue; // dtstart 自身、または同epochの重複は前進候補にならない。
-		nextLocal = localValue;
-		nextEpoch = epoch;
+	const steps = iterator.iterate(ruleForIterator, wallFieldsOf(dtstart), isDate)[Symbol.iterator]();
+	while (true) {
+		// 展開できない規則(§3.3.10 が禁じる BY 部の組、終日の毎時など)では iterator が例外を投げる。
+		// 投げる組を先に並べて弾かないのは、ライブラリの都合で決まり、数え漏らすため。
+		// 例外を受けるのは next() だけにして、下の計算の不具合まで「対応外」に見せない。
+		let step: IteratorResult<RecurrenceWallClockFields>;
+		try {
+			step = steps.next();
+		} catch {
+			return { kind: "unsupported", reason: `its RRULE cannot be expanded (${rruleRaw})` };
+		}
+		if (step.done === true) break;
+		const wf = step.value;
+		if (++scanned > MAX_ADVANCE_SCAN) {
+			return { kind: "unsupported", reason: "the next occurrence is too far away to compute" };
+		}
+		const start = isCalDateTime(dtstart) ? reconstructCalDateTime(dtstart, wf) : { year: wf.year, month: wf.month, day: wf.day };
+		const startWall = wallClockMillis(start);
+		// UNTIL の打ち切りは読み飛ばしより先に見る(とうに終わった毎時の規則を上限まで回さない)。
+		if (untilEpoch !== undefined && startWall > untilEpoch + ZONE_MARGIN_MILLIS) break;
+		if (startWall + dueGapMillis < opts.nowMillis - ZONE_MARGIN_MILLIS) continue; // 確実に過去。
+
+		const epoch = instant(start);
+		if (untilEpoch !== undefined && epoch > untilEpoch) break; // UNTIL は inclusive(§3.3.10)。
+		if (epoch <= currentEpoch || excluded.has(epoch)) continue;
+		// 「期日が今より後」。終日の期日はその日の 00:00 なので、今日は含まれない。
+		const nextDue = withNewWallClockFields(due, startWall + dueGapMillis);
+		if (instant(nextDue) <= opts.nowMillis) continue;
+		next = { start, due: nextDue, epoch };
 		break;
 	}
-
-	if (nextLocal === undefined) {
-		// 1000 件走査しても currentEpoch より後が見つからなかった = 病的ケース(理論上の保険。
-		// 実機でこの経路を踏む状況は確認できていない — AdvanceResult コメント参照)。
-		return { kind: "no-next-step" };
-	}
-
-	// --- seriesEnded 判定(前進処理そのものは止めない — 2026-07-13 V8 実機実測で確定) ---------
-	// 【UNTIL(inclusive。§3.3.10: occurrence == UNTIL は含む)】
-	// 「次の生ステップが UNTIL を越えた」ら、その生ステップは RFC 上は存在しない occurrence だが、
-	// iOS は実機上「それでも DTSTART/DUE をそこへ前進させ、STATUS だけ COMPLETED にする」動きを
-	// 見せた(本番実機: UNTIL=20260714 の最終回完了で DTSTART が UNTIL 越えの 07-15 になった)。
-	// 【COUNT】今回の occurrence の完了時点で rrule.count <= 1(=今回が数え上げ上の最後)だった
-	// ケースも同様に「越えた」とみなす。
-	const seriesEnded = (untilEpoch !== undefined && nextEpoch > untilEpoch) || (rrule.count !== undefined && rrule.count <= 1);
+	if (next === undefined) return { kind: "last" };
 
 	let out = masterVtodo;
 
-	// --- RRULE の書き戻し -----------------------------------------------------------------
-	// UNTIL は前進しても常に不変(実機実測どおり・上下 seriesEnded どちらの場合も同じ)。
+	// 前進後は新しい DTSTART が起点になるので、残りの回数は1つ少ない(§3.3.10「DTSTART は常に
+	// 最初の occurrence」)。UNTIL は前進しても不変。
 	if (rrule.count !== undefined) {
-		if (seriesEnded) {
-			// 【推定・実機未検証】COUNT 由来で今回が最後だったケースの RRULE 書き戻しは
-			// 2026-07-13 時点で実機実測が無い(実機で確認できたのは UNTIL 系列の最終回のみ)。
-			// UNTIL 系列で「RRULE(UNTIL 含め)は前進しても不変」だった実測と平仄を合わせ、
-			// ここでも count を減算せず不変に保つ判断を採用する。可逆な判断であり、後日 COUNT
-			// 系列の実機実測が取れ次第、ここだけ直せばよい(count-1 等への変更を想定)。
-			// ボツ案: 「continuation と同様に count-1 する」も検討したが、count=1→count=0 という
-			// 「もう発生しない」ことを RRULE 自身が語る形になり、STATUS:COMPLETED と情報が
-			// 重複する(RRULE 側だけで見ても矛盾は起きない)ため、両論あり得ると判断し保留した。
-		} else {
-			// 【COUNT を1減らす理由(§3.3.10「DTSTART は常に最初の occurrence」)】
-			// 前進後は「新しい DTSTART」が反復の起点になる。元の COUNT は「元 DTSTART から数えて
-			// 何回」なので、前進した新マスターにとっては「新 DTSTART から数えて (COUNT-1) 回」が
-			// 残りの正しい回数になる。
-			const newRule: RecurrenceRule = { ...rrule, count: rrule.count - 1 };
-			out = upsertProperty(out, "RRULE", formatRecurrenceRule(newRule));
-		}
+		const newRule: RecurrenceRule = { ...rrule, count: rrule.count - 1 };
+		out = upsertProperty(out, "RRULE", formatRecurrenceRule(newRule));
 	}
-	// UNTIL のみ(COUNT 無し)のときは常に RRULE 不変(fixture 実測どおり)。
 
-	// --- DTSTART 書き戻し(元の parameters=TZID/VALUE=DATE 等を流用) ---------------------
-	out = upsertProperty(out, "DTSTART", formatDateValue(nextLocal), dtstartProp.parameters);
-
-	// --- DUE 書き戻し(DUE-DTSTART の壁時計差を保持) -------------------------------------
-	const dueProp = firstProp(out, "DUE");
+	// 元の parameters(TZID/VALUE=DATE 等)は流用し、値だけを替える。
+	if (firstProp(out, "DTSTART") !== undefined) {
+		out = upsertProperty(out, "DTSTART", formatDateValue(next.start), startProp.parameters);
+	}
 	if (dueProp !== undefined) {
-		const due = parseDateOrDateTime(dueProp);
-		// 【TZID 相違の限界】DUE と DTSTART が異なる TZID を持つ病的なケースでは、この
-		// 「壁時計フィールドをそのまま Date.UTC の暦カウンタとして差分を取る」計算は
-		// (どちらも「同じゾーンの壁時計」という前提が崩れるため)本来の経過時間とズレうる。
-		// VTodo.validate() の I6 相当検証(DUE の値型は DTSTART と一致 MUST)は形態
-		// (floating/utc/zoned)一致までは強制していないため、この限界は理論上残る。
-		// iOS 実機は DTSTART/DUE を同一 TZID で送るのが通例(fixture もそう)なので、
-		// このスライスでは対応せず限界として明記するに留める(Fable 確定設計どおり)。
-		const diffMs = wallClockMillis(due) - wallClockMillis(dtstart);
-		const newDue = withNewWallClockFields(due, wallClockMillis(nextLocal) + diffMs);
-		out = upsertProperty(out, "DUE", formatDateValue(newDue), dueProp.parameters);
+		out = upsertProperty(out, "DUE", formatDateValue(next.due), dueProp.parameters);
 	}
-	// DUE 無しなら何もしない(spec どおり)。
+	// iOS のカレンダーは DUE よりこの日を優先するので、残すと前の回の日に表示され続ける
+	// (vtodo-patch.ts の CALENDAR_DISPLAY_DATE と同じ理由。自作クライアントも外す)。
+	out = removeProperty(out, "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR");
 
 	// --- VALARM 絶対トリガーの前進(2026-07-13 追加。本番 D1 実機検証 V3 で判明した欠落) ---
-	// 【seriesEnded に関わらず同じロジックを適用する】このシフト自体は「マスターを次の生
-	// ステップへ前進させる」処理の一部であり、STATUS が NEEDS-ACTION になるか COMPLETED に
-	// なるかとは独立(前進する以上、絶対トリガーも前進すべき値は変わらない)。
-	// 【実機未検証の注記】この「最終回でも VALARM を同じロジックで前進させる」という判断は、
-	// V8 実機実測(VALARM 無しの反復)からの類推であり、VALARM 付きの最終回パターン自体は
-	// 実機で確認できていない(推定)。
-	// 【DUE の壁時計差保持(上のブロック)とは別物 — 混同しないこと】
+	// 【DUE の壁時計差保持とは別物 — 混同しないこと】
 	// DUE は「DTSTART との壁時計フィールドの見た目上の差」を保持する(TZ を見ない暦カウンタ差分)。
 	// 対して VALARM 絶対トリガー(TRIGGER;VALUE=DATE-TIME、常に UTC — §3.8.6.3 trigabs 文法。
 	// docs/rfc/rfc5545.txt で確認済み)は "絶対時刻" そのものなので、前進させるべきは
-	// 「occurrence の絶対エポックの差」= triggerShiftMs = nextEpoch - currentEpoch。
+	// 「回の絶対エポックの差」。飛ばした回があれば、その分まとめて動く。
 	// 本番実測(CAP-RRULE2・FREQ=DAILY・DTSTART 20260712T010000+09:00→20260713T010000+09:00)で
 	// iOS が VALARM を 20260712T160000Z → 20260713T160000Z へちょうど +86400000ms 前進させて
-	// いることを確認済み(= DTSTART の壁時計差 86400000ms と一致。夏時間を跨ぐ TZID では
-	// 壁時計差と絶対時刻差がズレうるが、trigabs は UTC 絶対値そのものなので "絶対時刻差" が
-	// 常に正しい前進量— DUE のような「TZ 非依存の壁時計差」ロジックを流用してはいけない)。
-	const triggerShiftMs = nextEpoch - currentEpoch;
-	out = shiftAbsoluteAlarmTriggers(out, triggerShiftMs);
+	// いることを確認済み。夏時間を跨ぐ TZID では壁時計差と絶対時刻差がズレうるが、trigabs は
+	// UTC 絶対値そのものなので "絶対時刻差" が常に正しい前進量。
+	out = shiftAbsoluteAlarmTriggers(out, next.epoch - currentEpoch);
 
-	// 【STATUS の決定はこの関数の責務から外した(2026-07-13)】
-	// 旧実装はここで無条件に applyReopen(STATUS:NEEDS-ACTION に戻す)を呼んでいたが、それは
-	// 「前進 = 継続」しかなかった旧契約(exhausted 時はこの関数を素通りしていた)の名残。
-	// 新契約では advanced が「継続」と「最終回」の両方をカバーするため、STATUS をどちらに
-	// すべきか(NEEDS-ACTION か COMPLETED か)は seriesEnded の値次第になり、それを知っているのは
-	// 呼び出し側(recurring-completion.ts — applyCompletion/applyReopen のどちらを当てるか判断する
-	// 場所)であって、この関数ではない。DTSTART/DUE/RRULE/VALARM の前進という「時刻・反復定義の
-	// 変換」に責務を絞り、STATUS という「完了状態の解釈」を混ぜないことで、テスト・呼び出し側
-	// それぞれの関心を分離する。
-
-	// LAST-MODIFIED/DTSTAMP はここでは触らない。呼び出し側(recurring-completion.ts)が
-	// stampUpdate を後から呼ぶ既存規律(vtodo-stamp.ts 冒頭コメント「生成プロパティの単一情報源」)
-	// に合わせ、この純関数はフィールドの前進だけに責務を絞る。
-
-	return { kind: "advanced", vtodo: out, seriesEnded };
+	// STATUS と LAST-MODIFIED/DTSTAMP はここでは触らない。呼び出し側(recurring-completion.ts)が
+	// applyReopen と stampUpdate を当てる(vtodo-stamp.ts 冒頭コメント「生成プロパティの単一情報源」)。
+	return { kind: "advanced", vtodo: out };
 }
 
 // ---------------------------------------------------------------------------
@@ -328,67 +331,8 @@ export function advanceMasterToNextOccurrence(
 // 同じ変換が必要になったため反復専用ファイルから patch 系プリミティブへ引き上げた —
 // 詳細な判別ロジックのコメント(trigabs 判定・位置アラーム除外等)は移設先を参照)。
 // ---------------------------------------------------------------------------
-// 内部ヘルパー(expansion.ts の非公開ヘルパーのローカル複製 + このファイル固有のもの)
+// 内部ヘルパー(このファイル固有のもの。壁時計⇔epoch の変換は expansion.ts から import する)
 // ---------------------------------------------------------------------------
-
-/** CalDate | CalDateTime → UTC エポックミリ秒。expansion.ts の instantOfDateValue の複製。 */
-function instantOfDateValue(v: CalDate | CalDateTime, opts: { zoneOf: (tzid: string) => string; floatingTimeZone: string }): number {
-	if (isCalDateTime(v)) {
-		return calDateTimeToEpochMillis(v, opts);
-	}
-	return calDateStartEpochMillis(v, opts.floatingTimeZone);
-}
-
-/** RecurrenceIterator に渡す壁時計フィールドへ変換する。expansion.ts の wallFieldsOf の複製。 */
-function wallFieldsOf(v: CalDate | CalDateTime): RecurrenceWallClockFields {
-	if (isCalDateTime(v)) {
-		return { year: v.year, month: v.month, day: v.day, hour: v.hour, minute: v.minute, second: v.second === 60 ? 59 : v.second };
-	}
-	return { year: v.year, month: v.month, day: v.day, hour: 0, minute: 0, second: 0 };
-}
-
-/** iterator が返した壁時計を dtstart と同じ kind へ組み戻す。expansion.ts の reconstructCalDateTime の複製。 */
-function reconstructCalDateTime(dtstart: CalDateTime, wf: RecurrenceWallClockFields): CalDateTime {
-	const base = { year: wf.year, month: wf.month, day: wf.day, hour: wf.hour, minute: wf.minute, second: wf.second };
-	switch (dtstart.kind) {
-		case "utc":
-			return { kind: "utc", ...base };
-		case "floating":
-			return { kind: "floating", ...base };
-		case "zoned":
-			return { kind: "zoned", tzid: dtstart.tzid, ...base };
-	}
-}
-
-/**
- * RRULE から UNTIL・COUNT を除いた(DATE dtstart なら BYSECOND/BYMINUTE/BYHOUR も除いた)コピー。
- * expansion.ts の ruleWithoutUntilForIterator を出発点に複製したが、この関数は「UNTIL だけ」
- * ではなく「反復を打ち切りうる境界(UNTIL/COUNT)を両方除いた"生の"ルール」を返す必要がある
- * ため、複製時に COUNT 除去を追加し、実態に合わせて改名した(2026-07-13。旧名
- * ruleWithoutUntilForIterator のままだと COUNT も除いている事実が読み取れず誤解を招くため)。
- * 【なぜ COUNT も除くか】advanceMasterToNextOccurrence は「次の生ステップ」(UNTIL/COUNT を
- * 無視した FREQ 上あり得る次の occurrence)を探す必要がある。COUNT 付きのまま iterator に
- * 渡すと、COUNT を使い切った状態(今回が最終 occurrence)からは iterator が1件も返せず、
- * 「次の生ステップへ前進する」という新契約(seriesEnded)を満たせなくなる。
- */
-function ruleWithoutBoundsForIterator(rule: RecurrenceRule, isDate: boolean): RecurrenceRule {
-	const { until: _until, count: _count, bySecond, byMinute, byHour, ...rest } = rule;
-	if (!isDate) {
-		return { ...rest, bySecond, byMinute, byHour };
-	}
-	return { ...rest };
-}
-
-/** RRULE UNTIL の epoch。expansion.ts の untilEpochOf の複製。 */
-function untilEpochOf(until: RecurUntil, opts: { zoneOf: (tzid: string) => string; floatingTimeZone: string }): number {
-	if (until.type === "date") {
-		return calDateStartEpochMillis(until.date, opts.floatingTimeZone);
-	}
-	if (until.dateTime.kind === "utc") {
-		return toEpochMillis(until.dateTime);
-	}
-	return calDateTimeToEpochMillis(until.dateTime, opts);
-}
 
 /** CalDate | CalDateTime → 生の値文字列(DTSTART/DUE 書き戻し用)。 */
 function formatDateValue(v: CalDate | CalDateTime): string {

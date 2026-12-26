@@ -22,7 +22,7 @@
 // という SSE 1行として返る(実測)。テストでは `data: ` 行を抜き出して JSON.parse する。
 // =============================================================================
 
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { Hono } from "hono";
 import { createMcpApp } from "../../src/presentation/mcp/server";
 // S1(docs/modeling/14): delete-* はトークン必須化されたので、既存の delete 挙動テストは免除トークン
@@ -1438,6 +1438,125 @@ describe("/mcp", () => {
 			expect(sc.affected).toMatchObject([{ id, kind: "completed", task: { id, title: "ゴミ出し" } }]);
 			// 未完了ビューが既定なので、完了した id は tasks から消える(becoming は affected が伝える)。
 			expect(sc.tasks.some((t: { id: string }) => t.id === id)).toBe(false);
+		});
+
+		// 最後の回は控えを作らず元の項目をその場で完了にする(docs/modeling/19 §1)。繰り返しの完了が
+		// 「新しい id の控え + 元の行が次の回へ」とは限らないので、差分が元の id を指すことを固定する。
+		it.each([
+			["complete-todo", {}],
+			["update-todo", { status: "COMPLETED" }],
+		])("%s: 繰り返しの最後の回は、元の id を completed として返し、一覧から抜ける", async (name, extra) => {
+			seedTasksCollection();
+			const id = await createTodo({ title: "最後の回", due: "2026-07-15", recurrence: { frequency: "daily", count: 1 } });
+			const res = await fetchMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: { id, ...extra } } });
+			const rpc = await jsonRpcResult(res);
+			expect(rpc.result.isError).toBeFalsy();
+			const sc = rpc.result.structuredContent;
+			expect(sc.affected).toMatchObject([{ id, kind: "completed", task: { id, title: "最後の回", due: "2026-07-15" } }]);
+			expect(sc.tasks).toEqual([]);
+			expect(sc.completedSummary.total).toBe(1);
+			expect(sc.completedSummary.recent).toMatchObject([{ id }]);
+		});
+
+		it("complete-todo: 次の回があれば控えを completed として返し、元の行は次の回で未完了のまま残る", async () => {
+			seedTasksCollection();
+			const id = await createTodo({ title: "毎日", due: "2099-07-15", recurrence: { frequency: "daily" } });
+			const res = await fetchMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "complete-todo", arguments: { id } } });
+			const sc = (await jsonRpcResult(res)).result.structuredContent;
+			expect(sc.affected).toMatchObject([{ kind: "completed", task: { title: "毎日", due: "2099-07-15" } }]);
+			expect(sc.affected[0].id).not.toBe(id);
+			expect(sc.tasks).toMatchObject([{ id, due: "2099-07-16", completed: false }]);
+		});
+
+		it("complete-todo: 追加日(RDATE)を持つ繰り返しは isError で断り、何も変えない", async () => {
+			seedTasksCollection();
+			const ics = [
+				"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "BEGIN:VTODO", "UID:rdate",
+				"DTSTAMP:20260101T000000Z", "DTSTART;VALUE=DATE:20260715", "DUE;VALUE=DATE:20260715",
+				"RRULE:FREQ=DAILY", "RDATE;VALUE=DATE:20270101", "SUMMARY:追加日", "END:VTODO", "END:VCALENDAR", "",
+			].join("\r\n");
+			const resource = await CalendarObjectResource.fromIcs(resourceUri("rdate.ics"), ics);
+			repos.resources.seed(OWNER, TASKS, resource);
+			const res = await fetchMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "complete-todo", arguments: { id: "rdate" } } });
+			const rpc = await jsonRpcResult(res);
+			expect(rpc.result.isError).toBe(true);
+			expect(rpc.result.content[0].text).toContain("cannot complete recurring todo");
+			const all = await repos.resources.findAllInCollection(OWNER, TASKS);
+			expect(all.map((r) => r.etag.hex)).toEqual([resource.etag.hex]);
+		});
+
+		// 終日の回の「今日」は timeZone で決まるので、次の回の日付を見ればユースケースまで届いたかが
+		// 分かる。2026-12-25T20:00Z は UTC では 12/25、日本では 12/26。
+		it.each([
+			["complete-todo", {}],
+			["update-todo", { status: "COMPLETED" }],
+		])("%s: timeZone は繰り返しの次の回の判定まで届く", async (name, extra) => {
+			setSystemTime(new Date("2026-12-25T20:00:00Z"));
+			try {
+				seedTasksCollection();
+				const id = await createTodo({ title: "毎日", due: "2026-12-22", recurrence: { frequency: "daily" } });
+				const res = await fetchMcp({
+					jsonrpc: "2.0", id: 2, method: "tools/call",
+					params: { name, arguments: { id, timeZone: "Asia/Tokyo", ...extra } },
+				});
+				expect((await jsonRpcResult(res)).result.structuredContent.tasks).toMatchObject([{ id, due: "2026-12-27" }]);
+			} finally {
+				setSystemTime();
+			}
+		});
+
+		// 応答の一覧を組むときにも timeZone を使うので、書いた後で検証すると「書けたのにエラー」になる。
+		describe("不正な timeZone は、何も書かずに isError で返す", () => {
+			const OTHER = collectionId("other");
+
+			/** 書き込みがあれば必ず変わる値の一覧。 */
+			async function contents(): Promise<string[]> {
+				const out: string[] = [];
+				for (const collection of await repos.collections.findAllByOwner(OWNER)) {
+					out.push(collection.id);
+					for (const r of await repos.resources.findAllInCollection(OWNER, collection.id)) {
+						out.push(`${collection.id}/${r.uri}:${r.etag.hex}`);
+					}
+				}
+				return out.sort();
+			}
+
+			const call = async (name: string, args: Record<string, unknown>): Promise<any> =>
+				(await jsonRpcResult(await fetchMcp({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } }))).result;
+
+			it.each([
+				["create-todo", () => ({ title: "x", due: "2026-07-20" })],
+				["create-todos", () => ({ items: [{ title: "x" }] })],
+				["update-todo", (id: string) => ({ id, status: "COMPLETED" })],
+				["complete-todo", (id: string) => ({ id })],
+				["delete-todo", (id: string) => ({ id })],
+				["move-todo", (id: string) => ({ id, toCalendarId: "other" })],
+				["create-calendar", () => ({ id: "new-list", displayName: "New" })],
+				["create-event", () => ({ title: "x", start: "2026-07-20" })],
+				["create-events", () => ({ items: [{ title: "x", start: "2026-07-20" }] })],
+				["update-event", () => ({ id: "ev", title: "changed" })],
+			])("%s", async (name, args) => {
+				seedTasksCollection();
+				repos.collections.seed(new CalendarCollection({ id: OTHER, owner: OWNER, displayName: "Other" }));
+				await seedEvent("ev", "event");
+				const id = await createTodo({ title: "対象" }); // 繰り返しではない項目。
+				const before = await contents();
+				const result = await call(name, { ...args(id), timeZone: "Tokyo" });
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("Tokyo");
+				expect(await contents()).toEqual(before);
+			});
+
+			it("restore-deleted", async () => {
+				seedTasksCollection();
+				const id = await createTodo({ title: "対象" });
+				await call("delete-todo", { id });
+				const entry = (await call("list-deleted", {})).structuredContent.deletedItems[0];
+				const before = await contents();
+				const result = await call("restore-deleted", { uri: entry.uri, calendarId: entry.calendarId, timeZone: "Tokyo" });
+				expect(result.isError).toBe(true);
+				expect(await contents()).toEqual(before);
+			});
 		});
 
 		it("update-todo(フィールド): affected=[{kind:'edited', changes:[...]}]。before/after は表示用短文", async () => {

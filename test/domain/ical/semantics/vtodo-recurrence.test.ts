@@ -4,10 +4,9 @@
 // buildCompletionSnapshot は実機フィクスチャ2本(vtodo-recurring-master.ics /
 // vtodo-recurring-completed-instance.ics)を突き合わせて検証する。
 // advanceMasterToNextOccurrence は同じマスターに対して IcaljsRRuleIterator を実際に注入し、
-// DUE の週次前進(7/12→7/18→7/19→7/25→7/26→UNTIL 越えの次の生ステップ)を確認する。
-// 2026-07-13 V8 本番実機実測で「最終 occurrence も次の生ステップへ前進する」ことが判明したため、
-// advanceMasterToNextOccurrence の "exhausted" 分岐は撤去し、常に "advanced"(+ seriesEnded
-// フラグ)を返す契約に変更した(下記テストもその契約で書く)。
+// DUE の週次前進(7/12→7/18→7/19→7/25→7/26→次の回なし)を確認する。
+// 次の回の決め方は docs/modeling/19 §1(今の回より後で、期日が今より後の、最初の回)。
+// 19 の表そのものは test/application/recurring-completion-spec.test.ts が2つの入口から確かめる。
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import { parse, serialize } from "../../../../src/domain/ical";
@@ -36,7 +35,12 @@ const NOW: NowStamp = { utcRaw: "20260712T111359Z", unixSeconds: 1783941219 };
 
 describe("buildCompletionSnapshot", () => {
 	test("実機フィクスチャ(completed-instance.ics)と構造一致する", () => {
-		const master = masterVTodoComponent();
+		// フィクスチャのマスターは並び順を持たないので、足して「写さない」ことを確かめられる形にする。
+		const fixtureMaster = masterVTodoComponent();
+		const master: Component = {
+			...fixtureMaster,
+			properties: [...fixtureMaster.properties, { name: "X-APPLE-SORT-ORDER", parameters: [], value: "1" }],
+		};
 		let alarmSeq = 0;
 		const snapshot = buildCompletionSnapshot(
 			master,
@@ -51,6 +55,8 @@ describe("buildCompletionSnapshot", () => {
 
 		// RRULE 無し。
 		expect(got.rrule).toBeUndefined();
+		// 並び順は写さない(docs/modeling/19 §1)。
+		expect(got.raw.properties.some((p) => p.name === "X-APPLE-SORT-ORDER")).toBe(false);
 		// 三点セット。
 		expect(got.status).toBe("COMPLETED");
 		expect(got.percentComplete).toBe(100);
@@ -98,203 +104,175 @@ describe("advanceMasterToNextOccurrence", () => {
 		// (Asia/Tokyo は IANA 名そのものなので resolveTimeZoneId の①段で解決できる)。
 		return tzid;
 	};
+	// フィクスチャの最初の回(07-12 21:10 JST)より前の「今」。
+	const FIXTURE_NOW = "2026-07-12T11:13:59Z";
 
-	function due(component: Component): string {
-		return VTodo.fromComponent(component).raw.properties.find((p) => p.name === "DUE")!.value;
+	function advance(component: Component, now: string = FIXTURE_NOW, floatingTimeZone = "UTC") {
+		return advanceMasterToNextOccurrence(component, iterator, { zoneOf, floatingTimeZone, nowMillis: Date.parse(now) });
 	}
-	function rruleRaw(component: Component): string {
-		return VTodo.fromComponent(component).raw.properties.find((p) => p.name === "RRULE")!.value;
+	function advanced(component: Component, now?: string): Component {
+		const result = advance(component, now);
+		if (result.kind !== "advanced") throw new Error(`expected advanced, got ${result.kind}`);
+		return result.vtodo;
+	}
+	function prop(component: Component, name: string): string | undefined {
+		return component.properties.find((p) => p.name === name)?.value;
+	}
+	const due = (component: Component): string | undefined => prop(component, "DUE");
+	const rruleRaw = (component: Component): string | undefined => prop(component, "RRULE");
+	/** 1 VTODO だけの VCALENDAR を組んで、その VTODO を返す。 */
+	function vtodo(...lines: string[]): Component {
+		const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "BEGIN:VTODO", "UID:t",
+			"DTSTAMP:20260101T000000Z", ...lines, "END:VTODO", "END:VCALENDAR"].join("\r\n");
+		return ICalendarObject.fromComponent(parse(ics)).todos()[0]!.raw;
 	}
 
-	test("DUE が週次で 7/12→7/18→7/19→7/25→7/26 と前進し RRULE(UNTIL 含む)はバイト不変・STATUS:NEEDS-ACTION", () => {
-		let current = masterVTodoComponent();
-		const expectedDue = [
-			"20260718T211000",
-			"20260719T211000",
-			"20260725T211000",
-			"20260726T211000",
-		];
-		const rruleBefore = rruleRaw(current);
-		for (const expected of expectedDue) {
-			const result = advanceMasterToNextOccurrence(current, iterator, zoneOf);
-			if (result.kind !== "advanced") throw new Error(`expected advanced, got ${result.kind}`);
-			expect(due(result.vtodo)).toBe(expected);
-			expect(rruleRaw(result.vtodo)).toBe(rruleBefore); // UNTIL のとき RRULE は前進しても不変。
-			expect(result.seriesEnded).toBe(false); // まだ UNTIL 未到達(継続)。
-			expect(VTodo.fromComponent(result.vtodo).status).toBe("NEEDS-ACTION");
-			current = result.vtodo;
-		}
-	});
-
-	// 2026-07-13 V8 実機実測: iOS は UNTIL を越えても "advanced"(次の生ステップへ前進)を返す。
-	// 前は "exhausted" を返して前進しない仕様だったが、本番実機で「最終回もマスターは次の生
-	// ステップへ前進し、RRULE(UNTIL 込み)は不変」という挙動が確認されたため、この仕様に揃えた。
-	test("UNTIL(20260731T111300Z)を超えても advanced・seriesEnded=true で RRULE 不変のまま次の生ステップへ前進する", () => {
+	test("DUE が週次で 7/12→7/18→7/19→7/25→7/26 と前進し、RRULE(UNTIL 含む)はバイト不変", () => {
 		let current = masterVTodoComponent();
 		const rruleBefore = rruleRaw(current);
-		for (let i = 0; i < 4; i++) {
-			const result = advanceMasterToNextOccurrence(current, iterator, zoneOf);
-			if (result.kind !== "advanced") throw new Error("expected advanced during warm-up");
-			current = result.vtodo;
+		for (const expected of ["20260718T211000", "20260719T211000", "20260725T211000", "20260726T211000"]) {
+			current = advanced(current);
+			expect(due(current)).toBe(expected);
+			expect(rruleRaw(current)).toBe(rruleBefore);
 		}
-		// current の DUE は 7/26。次候補は 8/1(WEEKLY;BYDAY=SU,SA の次は土曜 8/1)で UNTIL を超える。
-		const result = advanceMasterToNextOccurrence(current, iterator, zoneOf);
-		if (result.kind !== "advanced") throw new Error("expected advanced");
-		expect(result.seriesEnded).toBe(true); // UNTIL を越えた生ステップ。
-		expect(due(result.vtodo)).toBe("20260801T211000"); // UNTIL 無視で次の生ステップ(8/1 土曜)へ前進。
-		expect(rruleRaw(result.vtodo)).toBe(rruleBefore); // UNTIL 込みで RRULE は不変(実測どおり)。
+		// 次の候補(8/1)は UNTIL(20260731T111300Z)を越える = 7/26 が最後の回。
+		expect(advance(current).kind).toBe("last");
 	});
 
-	// COUNT 系列の最終回(count<=1 で今回が最後)の RRULE 書き戻しは実機未検証(推定)。
-	// UNTIL 系列で「RRULE 不変」が実測されたことに揃え、count を減算しない判断を採用している
-	// (vtodo-recurrence.ts の実装コメント参照。可逆な判断)。
-	test("COUNT=3→2(継続)、count<=1(最終回)は advanced・seriesEnded=true で RRULE 不変のまま前進する", () => {
-		const ics = [
-			"BEGIN:VCALENDAR",
-			"VERSION:2.0",
-			"PRODID:-//Test//Test//EN",
-			"BEGIN:VTODO",
-			"UID:count-test",
-			"DTSTAMP:20260101T000000Z",
-			"DTSTART:20260101T090000Z",
-			"DUE:20260101T100000Z",
-			"RRULE:FREQ=DAILY;COUNT=3",
-			"STATUS:NEEDS-ACTION",
-			"END:VTODO",
-			"END:VCALENDAR",
-		].join("\r\n");
-		const cal = ICalendarObject.fromComponent(parse(ics));
-		const master = cal.todos()[0]!.raw;
-
-		const r1 = advanceMasterToNextOccurrence(master, iterator, zoneOf);
-		if (r1.kind !== "advanced") throw new Error("expected advanced");
-		expect(rruleRaw(r1.vtodo)).toBe("FREQ=DAILY;COUNT=2");
-		expect(r1.seriesEnded).toBe(false); // COUNT=3 は継続中(まだ2回残る)。
-
-		const r2 = advanceMasterToNextOccurrence(r1.vtodo, iterator, zoneOf);
-		if (r2.kind !== "advanced") throw new Error("expected advanced");
-		expect(rruleRaw(r2.vtodo)).toBe("FREQ=DAILY;COUNT=1");
-		expect(r2.seriesEnded).toBe(false); // COUNT=2 も継続中(まだ1回残る)。
-
-		// 3回目(COUNT=1 だった occurrence の完了): 今回が数え上げ上の最後 → seriesEnded=true。
-		// RRULE は不変(count を減算しない — 実機未検証の推定)。DTSTART は次の生ステップ
-		// (FREQ=DAILY なので+1日)へ前進する。
-		const r3 = advanceMasterToNextOccurrence(r2.vtodo, iterator, zoneOf);
-		if (r3.kind !== "advanced") throw new Error("expected advanced");
-		expect(r3.seriesEnded).toBe(true);
-		expect(rruleRaw(r3.vtodo)).toBe("FREQ=DAILY;COUNT=1"); // 減算しない(推定)。
-		expect(VTodo.fromComponent(r3.vtodo).raw.properties.find((p) => p.name === "DTSTART")?.value).toBe(
-			"20260104T090000Z",
-		);
+	test("COUNT は完了ごとに1減り、COUNT=1 が最後の回", () => {
+		const master = vtodo("DTSTART:20260101T090000Z", "DUE:20260101T100000Z", "RRULE:FREQ=DAILY;COUNT=3");
+		const r1 = advanced(master, "2026-01-01T00:00:00Z");
+		expect(rruleRaw(r1)).toBe("FREQ=DAILY;COUNT=2");
+		const r2 = advanced(r1, "2026-01-01T00:00:00Z");
+		expect(rruleRaw(r2)).toBe("FREQ=DAILY;COUNT=1");
+		expect(advance(r2, "2026-01-01T00:00:00Z").kind).toBe("last");
 	});
 
-	test("VALUE=DATE 反復(FREQ=DAILY)は VALUE=DATE のまま前進する", () => {
-		const ics = [
-			"BEGIN:VCALENDAR",
-			"VERSION:2.0",
-			"PRODID:-//Test//Test//EN",
-			"BEGIN:VTODO",
-			"UID:date-test",
-			"DTSTAMP:20260101T000000Z",
-			"DTSTART;VALUE=DATE:20260101",
-			"DUE;VALUE=DATE:20260103",
-			"RRULE:FREQ=DAILY;COUNT=3;BYHOUR=9",
-			"STATUS:NEEDS-ACTION",
-			"END:VTODO",
-			"END:VCALENDAR",
-		].join("\r\n");
-		const cal = ICalendarObject.fromComponent(parse(ics));
-		const master = cal.todos()[0]!.raw;
+	test("VALUE=DATE 反復は VALUE=DATE のまま前進し、DUE-DTSTART の日数差を保つ", () => {
+		const master = vtodo("DTSTART;VALUE=DATE:20260101", "DUE;VALUE=DATE:20260103", "RRULE:FREQ=DAILY;COUNT=3;BYHOUR=9");
+		const next = advanced(master, "2026-01-01T00:00:00Z");
+		// DATE dtstart なので BYHOUR は無視される。
+		expect(prop(next, "DTSTART")).toBe("20260102");
+		expect(next.properties.find((p) => p.name === "DTSTART")?.parameters[0]?.values[0]).toBe("DATE");
+		expect(due(next)).toBe("20260104");
+	});
 
-		const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
-		if (result.kind !== "advanced") throw new Error("expected advanced");
-		expect(result.seriesEnded).toBe(false); // COUNT=3 の1回目、継続中。
-		const vtodo = VTodo.fromComponent(result.vtodo);
-		expect(vtodo.raw.properties.find((p) => p.name === "DTSTART")?.value).toBe("20260102");
-		// DATE dtstart なので BYHOUR は無視される(構文上残っていても展開に影響しないことの確認)。
-		expect(vtodo.raw.properties.find((p) => p.name === "DTSTART")?.parameters[0]?.values[0]).toBe("DATE");
-		// DUE-DTSTART の日数差(2日)を保持。
-		expect(vtodo.raw.properties.find((p) => p.name === "DUE")?.value).toBe("20260104");
+	test("期限切れの判定は開始ではなく期日で行う(開始が過去でも期日が先なら、その回に進む)", () => {
+		const master = vtodo("DTSTART;VALUE=DATE:20260101", "DUE;VALUE=DATE:20260103", "RRULE:FREQ=DAILY");
+		// 今 = 1/10。開始 1/9・期日 1/11 の回が「期日が今より後の最初の回」。
+		const next = advanced(master, "2026-01-10T12:00:00Z");
+		expect([prop(next, "DTSTART"), due(next)]).toEqual(["20260109", "20260111"]);
 	});
 
 	// 2026-07-13 本番 D1 実測(カスタム RRULE)由来のレグレッション。
-	// INTERVAL=3;BYDAY=SU,WE,TH という「複数曜日 × 3週間隔」の RRULE でも、前進先が
-	// 「固定 +1日」でも「固定 +21日(3週間)」でもなく、iterator が FREQ/INTERVAL/BYDAY を
-	// 正しく解釈した実 occurrence(DTSTART 07-13 月曜の次に該当する BYDAY は 07-15 水曜)へ
-	// 前進することを iOS 実機出力(本番 D1 のマスター最終形)と突き合わせて固定する。
-	// また UNTIL=20260714(07-14)を 07-15 が越えるため seriesEnded=true になることも実測どおり。
-	test("INTERVAL=3;BYDAY=SU,WE,TH の複雑な RRULE でも実 occurrence(07-13→07-15)へ前進し UNTIL 越えで seriesEnded=true(本番 D1 実測)", () => {
-		const ics = [
-			"BEGIN:VCALENDAR",
-			"VERSION:2.0",
-			"PRODID:-//Test//Test//EN",
-			"BEGIN:VTODO",
-			"UID:interval-byday-test",
-			"DTSTAMP:20260101T000000Z",
-			"DTSTART;VALUE=DATE:20260713",
-			"DUE;VALUE=DATE:20260713",
-			"RRULE:FREQ=WEEKLY;INTERVAL=3;UNTIL=20260714;BYDAY=SU,WE,TH",
-			"STATUS:NEEDS-ACTION",
-			"END:VTODO",
-			"END:VCALENDAR",
-		].join("\r\n");
-		const cal = ICalendarObject.fromComponent(parse(ics));
-		const master = cal.todos()[0]!.raw;
-		const rruleBefore = rruleRaw(master);
-
-		const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
-		if (result.kind !== "advanced") throw new Error("expected advanced");
-		// 固定+1日(07-14)でも固定+21日(3週間後の07-13系)でもなく、iterator の実 occurrence。
-		expect(due(result.vtodo)).toBe("20260715");
-		expect(
-			VTodo.fromComponent(result.vtodo).raw.properties.find((p) => p.name === "DTSTART")?.value,
-		).toBe("20260715");
-		expect(result.seriesEnded).toBe(true); // 前進先 07-15 が UNTIL=20260714 を越える。
-		expect(rruleRaw(result.vtodo)).toBe(rruleBefore); // RRULE(UNTIL 込み)は前進しても不変。
+	// INTERVAL=3;BYDAY=SU,WE,TH は「固定 +1日」でも「固定 +21日」でもなく、FREQ/INTERVAL/BYDAY を
+	// 解釈した実 occurrence(07-13 月曜の次は 07-15 水曜)へ進む。
+	test("INTERVAL=3;BYDAY=SU,WE,TH は実 occurrence(07-13→07-15)へ進み、UNTIL がそれより前なら最後の回", () => {
+		const lines = ["DTSTART;VALUE=DATE:20260713", "DUE;VALUE=DATE:20260713"];
+		const next = advanced(vtodo(...lines, "RRULE:FREQ=WEEKLY;INTERVAL=3;BYDAY=SU,WE,TH"));
+		expect([prop(next, "DTSTART"), due(next)]).toEqual(["20260715", "20260715"]);
+		expect(advance(vtodo(...lines, "RRULE:FREQ=WEEKLY;INTERVAL=3;UNTIL=20260714;BYDAY=SU,WE,TH")).kind).toBe("last");
 	});
 
-	test("DUE≠DTSTART の差分保持・DUE 無しは DTSTART のみ前進する", () => {
-		const withDue = masterVTodoComponent();
-		const r = advanceMasterToNextOccurrence(withDue, iterator, zoneOf);
-		if (r.kind !== "advanced") throw new Error("expected advanced");
-		// このフィクスチャは DTSTART==DUE(差分0)。差分ありのケースは COUNT テストの DATE ケースで検証済み。
-		expect(due(r.vtodo)).toBe(VTodo.fromComponent(r.vtodo).raw.properties.find((p) => p.name === "DTSTART")!.value);
+	test("DUE 無しは DTSTART のみ前進し、DUE だけのマスターは DUE を起点に前進する", () => {
+		const startOnly = advanced(vtodo("DTSTART:20260101T090000Z", "RRULE:FREQ=DAILY"), "2026-01-01T00:00:00Z");
+		expect(prop(startOnly, "DTSTART")).toBe("20260102T090000Z");
+		expect(due(startOnly)).toBeUndefined();
 
-		const noDueIcs = [
-			"BEGIN:VCALENDAR",
-			"VERSION:2.0",
-			"PRODID:-//Test//Test//EN",
-			"BEGIN:VTODO",
-			"UID:no-due-test",
-			"DTSTAMP:20260101T000000Z",
-			"DTSTART:20260101T090000Z",
-			"RRULE:FREQ=DAILY;COUNT=2",
-			"STATUS:NEEDS-ACTION",
-			"END:VTODO",
-			"END:VCALENDAR",
-		].join("\r\n");
-		const cal = ICalendarObject.fromComponent(parse(noDueIcs));
-		const master = cal.todos()[0]!.raw;
-		const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
-		if (result.kind !== "advanced") throw new Error("expected advanced");
-		expect(result.seriesEnded).toBe(false); // COUNT=2 の1回目、継続中。
-		expect(VTodo.fromComponent(result.vtodo).raw.properties.some((p) => p.name === "DUE")).toBe(false);
+		const dueOnly = advanced(vtodo("DUE:20260101T090000Z", "RRULE:FREQ=DAILY"), "2026-01-01T00:00:00Z");
+		expect(due(dueOnly)).toBe("20260102T090000Z");
+		expect(prop(dueOnly, "DTSTART")).toBeUndefined();
+	});
+
+	test("カレンダー表示用の日付(X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR)は前進で外す", () => {
+		const next = advanced(vtodo("DTSTART;VALUE=DATE:20260713", "DUE;VALUE=DATE:20260713", "RRULE:FREQ=DAILY",
+			"X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR:20260710T000000Z"));
+		expect(prop(next, "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR")).toBeUndefined();
+	});
+
+	test("RDATE を持つ反復は unsupported(COUNT=1 でも追加日が残りうる)", () => {
+		for (const rrule of ["RRULE:FREQ=DAILY", "RRULE:FREQ=DAILY;COUNT=1"]) {
+			const master = vtodo("DTSTART;VALUE=DATE:20260713", "DUE;VALUE=DATE:20260713", rrule, "RDATE;VALUE=DATE:20260801");
+			expect(advance(master).kind).toBe("unsupported");
+		}
+	});
+
+	test("RRULE が2つある反復は unsupported", () => {
+		const master = vtodo("DTSTART;VALUE=DATE:20260713", "DUE;VALUE=DATE:20260713", "RRULE:FREQ=WEEKLY", "RRULE:FREQ=DAILY;COUNT=1");
+		expect(advance(master).kind).toBe("unsupported");
+	});
+
+	test.each([
+		["DTSTART;VALUE=DATE:20260713", "DUE:20260713T100000Z"],
+		["DTSTART:20260713T100000Z", "DUE;VALUE=DATE:20260713"],
+	])("DTSTART と DUE の値型が違う反復は unsupported(%s / %s)", (start, end) => {
+		for (const rrule of ["RRULE:FREQ=DAILY", "RRULE:FREQ=DAILY;COUNT=1"]) {
+			expect(advance(vtodo(start, end, rrule)).kind).toBe("unsupported");
+		}
+	});
+
+	test.each(["FREQ=HOURLY", "FREQ=MINUTELY", "FREQ=SECONDLY"])("終日の %s は unsupported", (rrule) => {
+		expect(advance(vtodo("DTSTART;VALUE=DATE:20260713", "DUE;VALUE=DATE:20260713", `RRULE:${rrule}`)).kind).toBe("unsupported");
+	});
+
+	test.each([
+		"FREQ=WEEKLY;BYMONTHDAY=13",
+		"FREQ=WEEKLY;BYYEARDAY=194",
+		"FREQ=DAILY;BYYEARDAY=194",
+		"FREQ=MONTHLY;BYYEARDAY=194",
+		"FREQ=HOURLY;BYYEARDAY=194",
+		"FREQ=MONTHLY;BYWEEKNO=1",
+		"FREQ=YEARLY;BYYEARDAY=1;BYMONTH=1",
+		"FREQ=YEARLY;BYWEEKNO=1;BYMONTHDAY=1",
+		"FREQ=MONTHLY;BYDAY=6MO",
+		"FREQ=MONTHLY;BYDAY=5MO;BYMONTHDAY=1",
+		"FREQ=YEARLY;BYDAY=60MO",
+	])("§3.3.10 が MUST NOT とする組(%s)など、展開できない規則は unsupported", (rrule) => {
+		expect(advance(vtodo("DTSTART:20260713T090000Z", "DUE:20260713T090000Z", `RRULE:${rrule}`)).kind).toBe("unsupported");
+	});
+
+	test("ACTION:NONE の「通知なし」の印は、前進で動かさない", () => {
+		const next = advanced(
+			vtodo("DTSTART:20260713T090000Z", "DUE:20260713T090000Z", "RRULE:FREQ=DAILY",
+				"BEGIN:VALARM", "ACTION:NONE", "TRIGGER;VALUE=DATE-TIME:19760401T005545Z", "END:VALARM",
+				"BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:20260713T090000Z", "END:VALARM"),
+		);
+		expect(next.components.map((alarm) => prop(alarm, "TRIGGER"))).toEqual(["19760401T005545Z", "20260714T090000Z"]);
+	});
+
+	test("起点(DTSTART も DUE も)が無い反復は unsupported", () => {
+		expect(advance(vtodo("RRULE:FREQ=DAILY")).kind).toBe("unsupported");
+	});
+
+	test("長く期限を過ぎた毎日の反復は読み飛ばして次の回を見つける", () => {
+		const next = advanced(vtodo("DTSTART;VALUE=DATE:19000101", "DUE;VALUE=DATE:19000101", "RRULE:FREQ=DAILY"));
+		expect(due(next)).toBe("20260713");
+	});
+
+	test("走査の上限を超える反復は、最後の回とみなさず unsupported", () => {
+		const master = vtodo("DTSTART:19900101T000000Z", "DUE:19900101T000000Z", "RRULE:FREQ=HOURLY");
+		expect(advance(master).kind).toBe("unsupported");
+		// とうに UNTIL を過ぎた反復は、上限まで回らずに「最後の回」になる。
+		const ended = vtodo("DTSTART:19900101T000000Z", "DUE:19900101T000000Z", "RRULE:FREQ=HOURLY;UNTIL=19900102T000000Z");
+		expect(advance(ended).kind).toBe("last");
 	});
 
 	test("純関数性: 入力 Component は変更されない", () => {
 		const master = masterVTodoComponent();
 		const before = serialize({ name: "VCALENDAR", properties: [], components: [master] });
-		advanceMasterToNextOccurrence(master, iterator, zoneOf);
+		advance(master);
 		const after = serialize({ name: "VCALENDAR", properties: [], components: [master] });
 		expect(after).toBe(before);
 	});
 
 	test("zoneResolverFor 経由(実際の VTIMEZONE 解決)でも同じ結果になる", () => {
 		const cal = ICalendarObject.fromComponent(parse(MASTER_ICS));
-		const master = cal.todos()[0]!.raw;
-		const result = advanceMasterToNextOccurrence(master, iterator, zoneResolverFor(cal));
+		const result = advanceMasterToNextOccurrence(cal.todos()[0]!.raw, iterator, {
+			zoneOf: zoneResolverFor(cal),
+			floatingTimeZone: "UTC",
+			nowMillis: Date.parse(FIXTURE_NOW),
+		});
 		if (result.kind !== "advanced") throw new Error("expected advanced");
-		expect(result.seriesEnded).toBe(false); // UNTIL(20260731)にはまだ遠い。
 		expect(due(result.vtodo)).toBe("20260718T211000");
 	});
 
@@ -334,13 +312,21 @@ describe("advanceMasterToNextOccurrence", () => {
 			const cal = ICalendarObject.fromComponent(parse(ics));
 			const master = cal.todos()[0]!.raw;
 
-			const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
+			const result = advance(master);
 			if (result.kind !== "advanced") throw new Error("expected advanced");
-			expect(result.seriesEnded).toBe(false); // RRULE に UNTIL/COUNT 無し(無限反復)、常に継続。
 			expect(
 				VTodo.fromComponent(result.vtodo).raw.properties.find((p) => p.name === "DTSTART")?.value,
 			).toBe("20260714T010000");
 			expect(triggerValue(result.vtodo)).toBe("20260713T160000Z");
+		});
+
+		test("期限切れで回を飛ばすと、絶対トリガーは飛ばした分もまとめて動く", () => {
+			const master = vtodo("DTSTART;TZID=Asia/Tokyo:20260713T010000", "DUE;TZID=Asia/Tokyo:20260713T010000",
+				"RRULE:FREQ=DAILY", "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder",
+				"TRIGGER;VALUE=DATE-TIME:20260712T160000Z", "END:VALARM");
+			const next = advanced(master, "2026-07-20T00:00:00Z"); // 07-20 09:00 JST → 次は 07-21 01:00 JST。
+			expect(due(next)).toBe("20260721T010000");
+			expect(triggerValue(next)).toBe("20260720T160000Z");
 		});
 
 		test("相対トリガー(RELATED=START の DURATION)は前進で不変", () => {
@@ -366,7 +352,7 @@ describe("advanceMasterToNextOccurrence", () => {
 			const cal = ICalendarObject.fromComponent(parse(ics));
 			const master = cal.todos()[0]!.raw;
 
-			const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
+			const result = advance(master);
 			if (result.kind !== "advanced") throw new Error("expected advanced");
 			expect(triggerValue(result.vtodo)).toBe("-PT15M");
 		});
@@ -395,9 +381,14 @@ describe("advanceMasterToNextOccurrence", () => {
 			const cal = ICalendarObject.fromComponent(parse(ics));
 			const master = cal.todos()[0]!.raw;
 
-			const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
+			const result = advance(master);
 			if (result.kind !== "advanced") throw new Error("expected advanced");
 			expect(triggerValue(result.vtodo)).toBe("19760401T005545Z");
+
+			// 期限切れで何回分飛ばしても、位置アラームは動かさない。
+			const skipped = advance(master, "2026-07-20T00:00:00Z");
+			if (skipped.kind !== "advanced") throw new Error("expected advanced");
+			expect(triggerValue(skipped.vtodo)).toBe("19760401T005545Z");
 		});
 
 		// -------------------------------------------------------------------
@@ -417,7 +408,7 @@ describe("advanceMasterToNextOccurrence", () => {
 
 			// 1回目: 07-12(日)→ 次の occurrence は6日後の07-18(土)。固定+7日なら 07-19 になるはずだが
 			// 実際は6日後の07-18になる(BYDAY=SU,SA の実展開どおり)。VALARM も同じ+6日で前進する。
-			const r1 = advanceMasterToNextOccurrence(master, iterator, zoneOf);
+			const r1 = advance(master);
 			if (r1.kind !== "advanced") throw new Error("expected advanced");
 			expect(
 				VTodo.fromComponent(r1.vtodo).raw.properties.find((p) => p.name === "DTSTART")?.value,
@@ -426,7 +417,7 @@ describe("advanceMasterToNextOccurrence", () => {
 
 			// 2回目: 07-18(土)→ 次の occurrence は1日後の07-19(日)。固定+7日ではなく実間隔(1日)で
 			// 前進することを確認する(1回目の6日と非対称であることが RRULE 解釈が効いている証拠)。
-			const r2 = advanceMasterToNextOccurrence(r1.vtodo, iterator, zoneOf);
+			const r2 = advance(r1.vtodo);
 			if (r2.kind !== "advanced") throw new Error("expected advanced");
 			expect(
 				VTodo.fromComponent(r2.vtodo).raw.properties.find((p) => p.name === "DTSTART")?.value,
@@ -450,7 +441,7 @@ describe("advanceMasterToNextOccurrence", () => {
 			].join("\r\n");
 			const cal = ICalendarObject.fromComponent(parse(noDueIcs));
 			const master = cal.todos()[0]!.raw;
-			const result = advanceMasterToNextOccurrence(master, iterator, zoneOf);
+			const result = advance(master, "2026-01-01T00:00:00Z");
 			if (result.kind !== "advanced") throw new Error("expected advanced");
 			expect(VTodo.fromComponent(result.vtodo).alarms()).toHaveLength(0);
 		});

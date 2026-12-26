@@ -350,6 +350,8 @@ export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): C
 	const components = vtodo.components.map((c) => {
 		if (c.name !== "VALARM") return c;
 		if (firstProp(c, "X-APPLE-PROXIMITY") !== undefined) return c; // 位置アラーム: 前進しない
+		// ACTION:NONE は「通知なし」の印で、日時は飾り。純正も自作クライアント(Recurrence.swift)も動かさない。
+		if (firstProp(c, "ACTION")?.value.toUpperCase() === "NONE") return c;
 
 		const triggerProp = firstProp(c, "TRIGGER");
 		if (triggerProp === undefined) return c; // TRIGGER 必須違反(壊れたデータ)。validate() 側の仕事。

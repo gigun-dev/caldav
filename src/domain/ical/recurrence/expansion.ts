@@ -390,8 +390,11 @@ export function untilEpochOf(until: RecurUntil, opts: { zoneOf: (tzid: string) =
 	return calDateTimeToEpochMillis(until.dateTime, opts);
 }
 
-/** EXDATE Property 群 → epoch の集合(item5)。RDATE と違い PERIOD 形態は §3.8.5.1 の構文に存在しない。 */
-function exdateEpochsOf(
+/**
+ * EXDATE Property 群 → epoch の集合(item5)。RDATE と違い PERIOD 形態は §3.8.5.1 の構文に存在しない。
+ * 反復 VTODO の完了(semantics/vtodo-recurrence.ts)も「除いた回には進まない」ために使う。
+ */
+export function exdateEpochsOf(
 	props: readonly Property[],
 	opts: { zoneOf: (tzid: string) => string; floatingTimeZone: string },
 ): Set<number> {
