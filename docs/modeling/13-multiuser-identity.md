@@ -250,6 +250,8 @@ hydrate 時の値を保持。R-8 名残(snapshot UID の deterministic 化)も�
 > CAS 比較粒度とは独立(コレクション CAS は 6578 由来でなく実装都合だった)。同一リソース競合
 > 時は update-event UC 内で1回だけ自動 re-read→re-patch、2回目失敗は isError(R-7「素の 412」を
 > 最後の砦に残す)。R-8 の snapshot UID deterministic 化は維持。実装は S-B スライス。
+> **2026-12-27 追記**: snapshot UID の deterministic 化はやめた。控えと元の項目を 1 回で書くようにし、
+> 再実行で控えが増えなくなったため([19](19-ios-client-recurring-completion.md) の 4 節)。
 
 ## §8 段階論(最小の第一歩)
 

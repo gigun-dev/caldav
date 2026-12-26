@@ -495,6 +495,27 @@ export interface CollectionUnitOfWork {
 	): Promise<void>;
 
 	/**
+	 * 既存リソースの更新と、別リソースの新規作成を、両方書くか何も書かないかで行う。
+	 *
+	 * 【なぜ saveResource を2回呼ばせないか】繰り返しの完了は「控えを作る」「元の項目を次の回へ進める」の
+	 * 2つで1つの操作で、片方だけ残ると、控えが余るか、完了の記録が消える(docs/modeling/19)。
+	 * @param replaced 更新するリソース。etag が expectedEtag でなければ、created も書かずに
+	 *   ConcurrencyConflictError。内容は必ず変えること。実装は「新しい etag になっているか」で、応答が
+	 *   失われた書き込みが済んでいたかを見分ける。
+	 * @param created 同じコレクションに新しく作るリソース。URI か UID が既にあれば、replaced も書かずに
+	 *   ConcurrencyConflictError。
+	 * @param collection created の "created"、replaced の "modified" を記録した後のコレクション
+	 *   (token は saveResource と同じく DB 側で採番する)。
+	 */
+	replaceAndCreate(
+		owner: PrincipalRef,
+		collectionId: CollectionId,
+		replaced: { resource: CalendarObjectResource; bounds: OccurrenceBounds; expectedEtag: string },
+		created: { resource: CalendarObjectResource; bounds: OccurrenceBounds },
+		collection: CalendarCollection,
+	): Promise<void>;
+
+	/**
 	 * リソースを削除してコレクションに変更を記録する。
 	 * @param owner - コレクションのオーナー
 	 * @param collectionId - 削除先コレクション ID

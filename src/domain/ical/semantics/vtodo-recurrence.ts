@@ -7,7 +7,7 @@
 // 代わりに「新しい UID を持つ“完了スナップショット”を1件作り(RRULE を持たない・STATUS:
 // COMPLETED 済みの単発 VTODO)、マスター自身は DTSTART/DUE を次の occurrence へ前進させて
 // STATUS:NEEDS-ACTION のまま残す」という2リソースモデルを取る。このファイルはその2つの
-// 変換をそれぞれ独立した純関数として提供する(オーケストレーション — 2 PUT の実行順序 —は
+// 変換をそれぞれ独立した純関数として提供する(オーケストレーション — 2つのリソースの書き込み —は
 // application/usecases/recurring-completion.ts の責務。ここでは Component の変換のみ)。
 // 次の回がもう無い(最後の回)ときは2リソースにせず、マスターをその場で完了にする
 // (純正の実測。仕様は docs/modeling/19 §1)。

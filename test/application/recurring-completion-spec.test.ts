@@ -7,12 +7,14 @@
 import { describe, it, expect, beforeEach } from "bun:test";
 import {
 	CompleteTodo,
+	ETagConditionError,
 	InvalidTimeZoneError,
 	PutCalendarObject,
 	RecurringCompletionUnsupportedError,
 	UpdateTodo,
 	type PutCalendarObjectInput,
 	type PutCalendarObjectOutput,
+	type ReplaceAndCreateInput,
 } from "../../src/application/usecases";
 import {
 	FakeCalendarCollectionRepository,
@@ -35,6 +37,17 @@ class RecordingPutCalendarObject extends PutCalendarObject {
 	override async execute(input: PutCalendarObjectInput): Promise<PutCalendarObjectOutput> {
 		this.calls.push(input);
 		return super.execute(input);
+	}
+	/** 1回の書き込みにまとめたもの(控え + 次の回)。 */
+	readonly pairs: ReplaceAndCreateInput[] = [];
+	/** 書く直前に割り込む(読んでから書くまでに他の端末が変えた状況を作る)。1度だけ動く。 */
+	interrupt: (() => Promise<void>) | undefined;
+	override async replaceAndCreate(input: ReplaceAndCreateInput): Promise<void> {
+		this.pairs.push(input);
+		const interrupt = this.interrupt;
+		this.interrupt = undefined;
+		await interrupt?.();
+		return super.replaceAndCreate(input);
 	}
 }
 
@@ -129,8 +142,17 @@ describe.each(ENTRIES)("反復の完了($entry)", ({ complete }) => {
 		expect(record!("DUE")).toBe(before.properties.find((p) => p.name === "DUE")!.value);
 		expect([record!("STATUS"), record!("COMPLETED"), record!("RRULE")]).toEqual(["COMPLETED", COMPLETED_AT, undefined]);
 		expect(task.id).toBe(record!("UID")!);
-		// 控え → マスターの順の2 PUT。
-		expect(put.calls.map((c) => c.condition?.kind)).toEqual(["must-not-exist", "must-match"]);
+		// 控えとマスターは1回で書く。
+		expect([put.pairs.length, put.calls.length]).toEqual([1, 0]);
+	});
+
+	it("期日を戻して同じ回をもう一度完了しても、断られずに次の回へ進む", async () => {
+		await seed(day("20261222", "RRULE:FREQ=DAILY"));
+		await completeObserved();
+		await seed(day("20261222", "RRULE:FREQ=DAILY"));
+		await completeObserved();
+		const { master, count } = await stored();
+		expect([master("DUE"), count]).toEqual(["20261226", 3]);
 	});
 
 	it("COUNT は、回を飛ばしても完了1回につき1だけ減る", async () => {
@@ -191,7 +213,7 @@ describe.each(ENTRIES)("反復の完了($entry)", ({ complete }) => {
 	it("不正な timeZone は、何も書かずに InvalidTimeZoneError", async () => {
 		await seed(day("20261222", "RRULE:FREQ=DAILY"));
 		await expect(complete(OBSERVED, "Tokyo")).rejects.toBeInstanceOf(InvalidTimeZoneError);
-		expect(put.calls).toHaveLength(0);
+		expect([...put.calls, ...put.pairs]).toHaveLength(0);
 	});
 
 	// 19 §3: 次の回へ進めると残りの回が失われるものは断る。
@@ -216,7 +238,7 @@ describe.each(ENTRIES)("反復の完了($entry)", ({ complete }) => {
 		await seed(ics);
 		const etag = (await resourceRepo.findAllInCollection(TEST_OWNER, TASKS))[0]!.etag.hex;
 		await expect(completeObserved()).rejects.toBeInstanceOf(RecurringCompletionUnsupportedError);
-		expect(put.calls).toHaveLength(0);
+		expect([...put.calls, ...put.pairs]).toHaveLength(0);
 		const all = await resourceRepo.findAllInCollection(TEST_OWNER, TASKS);
 		expect(all.map((r) => r.etag.hex)).toEqual([etag]);
 	});
@@ -226,7 +248,52 @@ describe.each(ENTRIES)("反復の完了($entry)", ({ complete }) => {
 		await seed(day("20261222", "RRULE:FREQ=DAILY", "STATUS:COMPLETED", "COMPLETED:20261223T000000Z"));
 		const { task } = await completeObserved();
 		expect([task.id, task.status]).toEqual(["t", "COMPLETED"]);
-		expect(put.calls).toHaveLength(0);
+		expect([...put.calls, ...put.pairs]).toHaveLength(0);
+	});
+});
+
+describe("反復の完了が、他の端末の変更と重なったとき", () => {
+	const at = () => new Date(OBSERVED);
+	const execute = {
+		complete: () => new CompleteTodo(put, resourceRepo, TEST_RECURRENCE_ITERATOR, at).execute({ owner: TEST_OWNER, todoId: "t", timeZone: "Asia/Tokyo" }),
+		update: () => new UpdateTodo(put, resourceRepo, TEST_RECURRENCE_ITERATOR, at).execute({ owner: TEST_OWNER, todoId: "t", status: "COMPLETED", timeZone: "Asia/Tokyo" }),
+	};
+	const original = day("20261222", "RRULE:FREQ=DAILY");
+	const renamed = original.replace("SUMMARY:t", "SUMMARY:改名");
+
+	it("complete-todo は控えも書かずに失敗し、もう一度呼べば完了できる", async () => {
+		await seed(original);
+		put.interrupt = () => seed(renamed);
+		await expect(execute.complete()).rejects.toBeInstanceOf(ETagConditionError);
+		expect((await stored()).count).toBe(1);
+
+		await execute.complete();
+		const { master, record, count } = await stored();
+		expect([count, master("DUE"), master("SUMMARY"), record!("SUMMARY")]).toEqual([2, "20261226", "改名", "改名"]);
+	});
+
+	it("update-todo は、同じ回のままなら自動でやり直し、相手の変更も残す", async () => {
+		await seed(original);
+		put.interrupt = () => seed(renamed);
+		await execute.update();
+		const { master, record, count } = await stored();
+		expect([count, master("DUE"), master("SUMMARY"), record!("SUMMARY")]).toEqual([2, "20261226", "改名", "改名"]);
+	});
+
+	it.each([
+		["相手が先に同じ回を済ませて", original, day("20261226", "RRULE:FREQ=DAILY"), "20261226"],
+		[
+			"相手が期日の時間帯だけを変えて",
+			timed("20261222T090000", "RRULE:FREQ=DAILY"),
+			timed("20261222T090000", "RRULE:FREQ=DAILY").replaceAll("Asia/Tokyo", "Asia/Seoul"),
+			"20261222T090000",
+		],
+	])("update-todo は、%sいたら、別の回を済ませずに競合を返す", async (_name, mine, theirs, due) => {
+		await seed(mine);
+		put.interrupt = () => seed(theirs);
+		await expect(execute.update()).rejects.toBeInstanceOf(ETagConditionError);
+		const { master, count } = await stored();
+		expect([count, master("DUE")]).toEqual([1, due]);
 	});
 });
 
