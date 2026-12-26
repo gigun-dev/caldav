@@ -500,10 +500,10 @@ export interface CollectionUnitOfWork {
 	 * 【なぜ saveResource を2回呼ばせないか】繰り返しの完了は「控えを作る」「元の項目を次の回へ進める」の
 	 * 2つで1つの操作で、片方だけ残ると、控えが余るか、完了の記録が消える(docs/modeling/19)。
 	 * @param replaced 更新するリソース。etag が expectedEtag でなければ、created も書かずに
-	 *   ConcurrencyConflictError。内容は必ず変えること。実装は「新しい etag になっているか」で、応答が
-	 *   失われた書き込みが済んでいたかを見分ける。
-	 * @param created 同じコレクションに新しく作るリソース。URI か UID が既にあれば、replaced も書かずに
 	 *   ConcurrencyConflictError。
+	 * @param created 同じコレクションに新しく作るリソース。URI か UID が既にあれば、replaced も書かずに
+	 *   ConcurrencyConflictError。URI と UID は呼び出しごとに新しくすること。実装は、応答が失われた書き込みが
+	 *   済んでいたかを、これが保存されているかで見分ける。
 	 * @param collection created の "created"、replaced の "modified" を記録した後のコレクション
 	 *   (token は saveResource と同じく DB 側で採番する)。
 	 */

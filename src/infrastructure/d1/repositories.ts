@@ -748,8 +748,10 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 	 * 必ず外れてしまう。replaced の UPDATE を末尾に置けば、末尾の0行で競合を見分ける tryWriteBatch の
 	 * 約束も、そのまま使える。
 	 *
-	 * 【landed が replaced だけを見る理由】batch は全部書くか何も書かないかなので、replaced が新しい内容に
-	 * なっていれば created も書けている。created の方は、その後すぐ利用者が消すこともある。
+	 * 【landed が created を見る理由】batch は全部書くか何も書かないかなので、片方が書けていれば両方書けている。
+	 * replaced で見分けないのは、同じ秒に届いた2つの完了が全く同じ内容の replaced を書くことがあり、相手の
+	 * 書き込みを自分のものと取り違えるため(返した控えの ID が実在しなくなる)。created は UID が毎回違う。
+	 * 書いた直後に利用者が消しても「書けた」ことに変わりはないので、soft-delete 済みの行も数える。
 	 */
 	async replaceAndCreate(
 		owner: PrincipalRef,
@@ -765,7 +767,10 @@ export class D1CollectionUnitOfWork implements CollectionUnitOfWork {
 			...this.bumpAndLogStatements(owner, id, replaced.resource.uri, "modified", gate),
 			this.updateStatement(owner, id, replaced.resource, replaced.bounds, replaced.expectedEtag),
 		];
-		await this.executeWriteBatch(owner, id, statements, true, this.savedStatement(owner, id, replaced.resource));
+		const landed = this.db.prepare(
+			"SELECT 1 FROM calendar_objects WHERE owner = ? AND collection_id = ? AND uri = ? AND etag = ?",
+		).bind(owner, id, created.resource.uri, created.resource.etag.hex);
+		await this.executeWriteBatch(owner, id, statements, true, landed);
 	}
 
 	async deleteResource(
