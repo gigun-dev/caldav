@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 詳細画面の「場所」。オンにすると、純正と同じく現在地で始める。
 struct PlaceFields: View {
-	private enum Source { case current, custom }
+	private enum Source { case current, enterCar, leaveCar, custom }
 
 	@Binding var alert: PlaceAlert?
 	@Binding var picksPlace: Bool
@@ -12,13 +12,25 @@ struct PlaceFields: View {
 	/// 現在地を調べている間だけ値がある。
 	@State private var search: UUID?
 	@State private var hasFailed = false
+	@AppStorage(Notifier.Setting.enteredCar) private var hasEnteredCar = false
+	@AppStorage(Notifier.Setting.leftCar) private var hasLeftCar = false
 	@Environment(Session.self) private var session
+	@Environment(\.openURL) private var openURL
 
 	init(alert: Binding<PlaceAlert?>, picksPlace: Binding<Bool>) {
 		(_alert, _picksPlace, _isOn) = (alert, picksPlace, State(initialValue: alert.wrappedValue != nil))
+		let source: Source? = switch alert.wrappedValue {
+		case .enterCar: .enterCar
+		case .leaveCar: .leaveCar
+		default: nil
+		}
+		_source = State(initialValue: source)
 	}
 
-	private var problem: LocationAccess.Problem? { isOn && (alert == nil || alert?.place != nil) ? session.notifier.location.problem : nil }
+	private var problem: LocationAccess.Problem? { isOn && (alert == nil || alert?.place != nil || source == .current) ? session.notifier.location.problem : nil }
+
+	/// 一度も呼ばれていなければ、まだ用意していないとみなす。
+	private var needsAutomation: Bool { isOn && (alert == .enterCar && !hasEnteredCar || alert == .leaveCar && !hasLeftCar) }
 
 	var body: some View {
 		Section {
@@ -29,31 +41,37 @@ struct PlaceFields: View {
 			}
 			.task(id: search) { await find() }
 			if isOn {
-				HStack(spacing: 24) {
-					choice("現在地", "location.fill", .current) { findCurrent() }
-					choice("カスタム", "ellipsis", .custom) { pick() }
+				ScrollView(.horizontal) {
+					HStack(spacing: 20) {
+						choice("現在地", "location.fill", .current) { findCurrent() }
+						choice("乗車時", "car.fill", .enterCar, color: .blue) { choose(.enterCar, .enterCar) }
+						choice("降車時", "car.fill", .leaveCar, color: .blue) { choose(.leaveCar, .leaveCar) }
+						choice("カスタム", "ellipsis", .custom) { pick() }
+					}
 				}
-				.frame(maxWidth: .infinity)
+				.scrollIndicators(.hidden)
+				.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
 				if search != nil {
 					LabeledContent("現在地を調べています") { ProgressView() }
 				} else if let alert { chosen(alert) }
 			}
 			if problem != nil { LocationSettingsButton() }
+			if needsAutomation { Button("ショートカットを開く") { if let url = URL(string: "shortcuts://") { openURL(url) } } }
 		} header: { Text("場所") } footer: {
 			if let problem {
 				Text(problem.message)
 			} else if hasFailed {
 				Text("現在地が分かりませんでした。もう一度試すか、「カスタム」で場所を選んでください。")
-			} else if isOn, let alert, alert.place == nil {
-				Text("車での通知は、このアプリでは鳴りません。")
+			} else if needsAutomation {
+				Text("鳴らすには、はじめに一度だけ用意が要ります。「ショートカット」の「オートメーション」で＋を押し、CarPlay か Bluetooth の「\(alert == .enterCar ? "接続されている" : "接続解除されている")とき」を選びます。続けて、このアプリの「車のリマインダーを知らせる」を「\(alert == .enterCar ? "車に乗ったとき" : "車から降りたとき")」で追加してください。")
 			}
 		}
 	}
 
-	private func choice(_ title: LocalizedStringKey, _ image: String, _ kind: Source, action: @escaping () -> Void) -> some View {
+	private func choice(_ title: LocalizedStringKey, _ image: String, _ kind: Source, color: Color = .gray, action: @escaping () -> Void) -> some View {
 		Button(action: action) {
 			VStack(spacing: 6) {
-				Image(systemName: image).font(.title3).foregroundStyle(.white).frame(width: 48, height: 48).background(.gray, in: .circle).accessibilityHidden(true)
+				Image(systemName: image).font(.title3).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: .circle).accessibilityHidden(true)
 				Text(title).font(.caption)
 					.padding(.horizontal, 8).padding(.vertical, 2)
 					.foregroundStyle(source == kind ? .white : .primary)
@@ -89,6 +107,8 @@ struct PlaceFields: View {
 	}
 
 	private func findCurrent() { (source, search, hasFailed) = (.current, UUID(), false) }
+
+	private func choose(_ alert: PlaceAlert, _ source: Source) { (self.alert, self.source, search, hasFailed) = (alert, source, nil, false) }
 
 	private func pick() { (source, search, hasFailed, picksPlace) = (.custom, nil, false, true) }
 

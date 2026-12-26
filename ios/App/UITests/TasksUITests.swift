@@ -285,6 +285,20 @@ final class TasksUITests: XCTestCase {
 		XCTAssertFalse(text.contains("VALARM"), text)
 	}
 
+	func test乗車時と降車時を選べて用意のしかたを出す() async throws {
+		write("Alpha")
+		openDetails(of: "Alpha")
+		app.swipeUp()
+		turn("場所")
+		app.buttons["乗車時"].firstMatch.tap()
+		app.swipeUp()
+		XCTAssert(app.buttons["ショートカットを開く"].firstMatch.waitForExistence(timeout: 5))
+		app.buttons["降車時"].firstMatch.tap()
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(app.staticTexts["降車時"].waitForExistence(timeout: 5))
+		try await waitForText(of: "Alpha", ["X-APPLE-PROXIMITY:DISCONNECT"])
+	}
+
 	func testカスタムの繰り返しを選んで保存する() async throws {
 		write("Alpha")
 		openDetails(of: "Alpha")

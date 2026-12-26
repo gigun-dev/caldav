@@ -36,6 +36,10 @@ targets:
         # パスワードを暗号化せずに送れる相手は、アプリの側でも自分自身だけに限っている。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+    entitlements:
+      path: CalDAVClient.entitlements
+      properties:
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.gigun.caldav-client

@@ -27,6 +27,13 @@ final class Session {
 		}
 	}
 
+	/// 車とつながったか切れたとき。通信を待つと知らせるのが遅れるので、端末にある内容で決める。
+	func ringCar(leaving: Bool) async throws {
+		open()
+		guard case .ready(let account) = state else { return }
+		try await notifier.ringCar(account.planner, leaving: leaving)
+	}
+
 	/// 閉じている間の同期。ほかの端末やチャットで足したものも鳴らすため。
 	func refreshInBackground() async {
 		open()

@@ -9,8 +9,11 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public let list: String
 	public let title: String
 	public let body: String
-	public enum Trigger: Hashable, Sendable { case time(Date), arrive(Place), leave(Place) }
+	public enum Trigger: Hashable, Sendable { case time(Date), arrive(Place), leave(Place), enterCar, leaveCar }
 	public let trigger: Trigger
+	/// 純正と同じく、期日の時刻と場所のリマインダーは、集中モードの間も出す(即時通知)。`quiet` は一覧に足すだけで、音も画面の点灯もない。
+	public enum Level: String, Sendable { case quiet, usual, urgent }
+	public var level = Level.usual
 	/// 期日か、予定のその回の始まり。どの回の通知かを表す。期日のないリマインダーは nil。
 	public let start: Date?
 	/// 始まりが日付だけなら、その日付。0 時の瞬間は端末の時間帯で変わるので、通知にはこちらを持たせる。
@@ -18,11 +21,11 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	/// 通知から完了にできる。
 	public var canComplete = false
 
-	/// 鳴らす時刻。場所で鳴るものは nil。
+	/// 鳴らす時刻。場所や車で鳴るものは nil。
 	public var date: Date? { if case .time(let date) = trigger { date } else { nil } }
 
 	/// 中身が変われば変わる。予約済みのものと比べるだけで、足すものと消すものが決まる。
-	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", triggerID, title, body, canComplete ? "" : "読み取り専用"].joined(separator: "\n") }
+	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", triggerID, level.rawValue, title, body, canComplete ? "" : "読み取り専用"].joined(separator: "\n") }
 
 	private var triggerID: String {
 		func id(_ name: String, _ place: Place) -> String { "\(name) \(place.latitude),\(place.longitude),\(place.radius)" }
@@ -30,6 +33,8 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 		case .time(let date): "\(Int(date.timeIntervalSince1970))"
 		case .arrive(let place): id("着", place)
 		case .leave(let place): id("発", place)
+		case .enterCar: "乗車"
+		case .leaveCar: "降車"
 		}
 	}
 
@@ -55,8 +60,10 @@ public struct AlertTarget: Equatable, Sendable {
 public struct AlertPlan: Sendable {
 	/// 場所で鳴るもの、時刻の早い順。
 	public var alerts: [PlannedAlert] = []
-	/// 場所で鳴らしたいものがある。`plan` で場所を除いたときも分かる。
+	/// 場所で鳴らしたいものがある。`plan` で場所を除いたときも、期日がまだ先のときも分かる。
 	public var hasPlaces = false
+	/// 車とつながったとき・切れたときに、すぐ出すもの。前もって予約する方法はない。
+	public var carAlerts: [PlannedAlert] = []
 	/// まだ終わっていないリマインダーと、その期日。これにない通知は、出した後でも片付けてよい。
 	public var openTasks: [String: Date?] = [:]
 }
@@ -131,25 +138,39 @@ private struct TaskAlerts {
 		places = Set(document.placeAlerts)
 	}
 
-	func alerts(href: String, list: String, canComplete: Bool, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
+	func alerts(href: String, list: String, canComplete: Bool, now: Date, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
 		var dates = Set(alarms.compactMap { $0.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)) })
+		// 純正の「今日の通知」は、即時通知ではない。
+		var allDay: Date?
 		if let due, !due.hasTime, let minutes = options.allDayMinutes {
 			// 0 時に分を足すと、夏時間の切り替わる日にずれる。
 			let day = Calendar.gregorian(device).date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: due.date)
-			if let day { dates.insert(day) }
+			// 同じ時刻に付けた通知があれば、そちらを出す。
+			if let day, dates.insert(day).inserted { allDay = day }
 		}
-		func alert(_ trigger: PlannedAlert.Trigger, _ reason: String?) -> PlannedAlert {
-			PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, start: due?.date, day: due?.day, canComplete: canComplete)
+		func alert(_ trigger: PlannedAlert.Trigger, _ reason: String?, _ level: PlannedAlert.Level = .urgent) -> PlannedAlert {
+			PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, level: level, start: due?.date, day: due?.day, canComplete: canComplete)
 		}
-		let timed = dates.map { date in alert(.time(date), due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }) }
+		let timed = dates.map { date in alert(.time(date), due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }, date == allDay ? .usual : .urgent) }
+		let level = placeLevel(now: now, device: device)
 		return timed + places.compactMap { place in
 			switch place {
-			case .arrive(let spot): alert(.arrive(spot), place.text)
-			case .leave(let spot): alert(.leave(spot), place.text)
-			// 車とのつながりを知る方法は、純正のアプリにしかない。
-			case .enterCar, .leaveCar: nil
+			case .arrive(let spot): level.map { alert(.arrive(spot), place.notice, $0) }
+			case .leave(let spot): level.map { alert(.leave(spot), place.notice, $0) }
+			case .enterCar: alert(.enterCar, place.notice)
+			case .leaveCar: alert(.leaveCar, place.notice)
 			}
 		}
+	}
+
+	/// 純正は、期日が明日以降なら、場所に着いても知らせない。
+	/// 純正は着いたときに期日を見るが、こちらは前もって予約するしかなく、当日に一度も動けないと鳴らし損ねる。
+	/// そこで前の日のうちに音なしで予約し、当日に動けたときに即時通知へ替える。
+	private func placeLevel(now: Date, device: TimeZone) -> PlannedAlert.Level? {
+		guard let due else { return .urgent }
+		let calendar = Calendar.gregorian(device)
+		let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due.date)).day ?? 0
+		return days <= 0 ? .urgent : days == 1 ? .quiet : nil
 	}
 }
 
@@ -172,8 +193,11 @@ public actor AlertPlanner {
 		let tasks = try await tasks(device: device)
 		plan.openTasks = tasks.mapValues { $0.task.due?.date }
 		if options.tasks {
+			plan.hasPlaces = tasks.values.contains { $0.task.places.contains { $0.place != nil } }
 			let writable = Set(try await store.lists().filter(\.isWritable).map(\.href))
-			plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, canComplete: writable.contains($1.list), options: options, device: device) }.filter { $0.date.map { $0 > now } ?? true }
+			plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, canComplete: writable.contains($1.list), now: now, options: options, device: device) }.filter { $0.date.map { $0 > now } ?? true }
+			let isCar = { (alert: PlannedAlert) in alert.trigger == .enterCar || alert.trigger == .leaveCar }
+			(plan.carAlerts, plan.alerts) = (plan.alerts.filter(isCar), plan.alerts.filter { !isCar($0) })
 		}
 		if options.events {
 			let events = try await library.events(hidden: [], device: device)
@@ -188,9 +212,8 @@ public actor AlertPlanner {
 		}
 		// 同じ時刻の通知が 2 つ付いていても、鳴らすのは 1 度。
 		let sorted = Set(plan.alerts).sorted { ($0.date ?? .distantPast, $0.id) < ($1.date ?? .distantPast, $1.id) }
-		plan.hasPlaces = sorted.contains { $0.date == nil }
-		// 場所の分も予約の数に入る。多ければ、期日の近いものを選ぶ。
-		let places = sorted.filter { $0.date == nil }.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) }.prefix(min(limit, placeLimit))
+		// 場所の分も予約の数に入る。多ければ、今日鳴らすものを先に、期日の近いものを選ぶ。
+		let places = sorted.filter { $0.date == nil }.sorted { ($0.level == .quiet ? 1 : 0, $0.start ?? .distantFuture, $0.id) < ($1.level == .quiet ? 1 : 0, $1.start ?? .distantFuture, $1.id) }.prefix(min(limit, placeLimit))
 		plan.alerts = Array(places) + sorted.filter { $0.date != nil }.prefix(limit - places.count)
 		return plan
 	}

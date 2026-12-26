@@ -66,9 +66,9 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 		let station = Place(title: "駅", latitude: 35.5, longitude: 139.5, radius: 150)
 		let found = try await plan(tasks: [ics("a", timed + ["DESCRIPTION:memo"] + alarm("TRIGGER:PT0S") + place("ARRIVE")), ics("b", ["SUMMARY:B"] + place("DEPART"))])
 		#expect(Set(found.alerts.map(\.trigger)) == [.arrive(station), .leave(station), .time(at("20261228T170000"))])
-		#expect(Set(found.alerts.map(\.body)) == ["到着時: 駅\nmemo", "出発時: 駅", "memo"])
+		#expect(Set(found.alerts.map(\.body)) == ["到着: 駅\nmemo", "出発: 駅", "memo"])
 		#expect(try await plan(tasks: [ics("a", place("ARRIVE"))], options: .init(tasks: false)).alerts.isEmpty)
-		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("b", place("CONNECT")), ics("c", place("ARRIVE").map { $0.replacing("DISPLAY", with: "NONE") })]).alerts.isEmpty)
+		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("c", place("ARRIVE").map { $0.replacing("DISPLAY", with: "NONE") })]).alerts.isEmpty)
 		#expect(try await plan(tasks: [ics("a", place("ARRIVE") + place("ARRIVE") + place("DEPART"))]).alerts.count == 2)
 	}
 
@@ -81,6 +81,38 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 		// 許可がないときは、鳴らない場所に枠を使わない。
 		let denied = try await plan(tasks: undated, events: [daily], placeLimit: 0)
 		#expect(dates(denied).count == 64 && denied.hasPlaces)
+	}
+
+	@Test(arguments: [("20261227", PlannedAlert.Level.urgent), ("20261228", .urgent), ("20261229", .quiet), ("20261230", nil)]) func `場所の通知は、期日がまだ先なら鳴らさない`(day: String, level: PlannedAlert.Level?) async throws {
+		for due in ["DUE;VALUE=DATE:\(day)", "DUE;TZID=Asia/Tokyo:\(day)T235900"] {
+			let found = try await plan(tasks: [ics("a", ["SUMMARY:A", due] + place("ARRIVE"))], options: .init(allDayMinutes: nil))
+			#expect(found.alerts.map(\.level) == (level.map { [$0] } ?? []))
+			// 当日になれば鳴らすので、位置情報の許可は先に尋ねておく。
+			#expect(found.hasPlaces)
+		}
+	}
+
+	@Test func `車の通知は、予約せずに別に渡す`() async throws {
+		let found = try await plan(tasks: [ics("a", ["SUMMARY:A", "DESCRIPTION:memo"] + place("CONNECT")), ics("b", ["SUMMARY:B"] + place("DISCONNECT")), ics("c", ["STATUS:COMPLETED"] + place("CONNECT"))])
+		#expect(found.alerts.isEmpty && !found.hasPlaces)
+		#expect(Set(found.carAlerts.map { [$0.title, $0.body] }) == [["A", "車に乗りました\nmemo"], ["B", "車から降りました"]])
+		#expect(try await plan(tasks: [ics("a", place("CONNECT"))], options: .init(tasks: false)).carAlerts.isEmpty)
+	}
+
+	@Test func `即時通知にするのは、時刻と場所のリマインダー`() async throws {
+		let allDay = ics("d", "SUMMARY:D", "DUE;VALUE=DATE:20261228"), meeting = event("e", ["DTSTART;TZID=Asia/Tokyo:20261228T100000"], alarm("TRIGGER:PT0S"))
+		let found = try await plan(tasks: [ics("a", timed + alarm("TRIGGER:PT0S")), ics("b", place("ARRIVE")), allDay], events: [meeting])
+		#expect(Set(found.alerts.filter { $0.level == .urgent }.map(\.href)) == [list + "a.ics", list + "b.ics"])
+		#expect(found.alerts.count == 4)
+		// 9:00 に付けた通知が、日付だけのリマインダーの 9:00 と重なっても、即時通知のまま。
+		let same = ics("s", ["DUE;VALUE=DATE:20261228"] + alarm("TRIGGER;VALUE=DATE-TIME:20261228T000000Z"))
+		#expect(try await plan(tasks: [same]).alerts.map(\.level) == [.urgent])
+		#expect(try await plan(tasks: [ics("c", place("CONNECT"))]).carAlerts.map(\.level) == [.urgent])
+	}
+
+	@Test func `場所の数が多ければ、音なしのものから外す`() async throws {
+		let tasks = [ics("tomorrow", ["DUE;VALUE=DATE:20261229"] + place("ARRIVE")), ics("none", place("ARRIVE"))]
+		#expect(try await plan(tasks: tasks, options: .init(allDayMinutes: nil), placeLimit: 1).alerts.map(\.href) == [list + "none.ics"])
 	}
 
 	@Test func `場所や範囲を変えると、予約を入れ替える`() async throws {

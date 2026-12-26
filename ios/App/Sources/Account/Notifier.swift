@@ -8,6 +8,8 @@ import UserNotifications
 final class Notifier: NSObject {
 	enum Setting {
 		static let tasks = "notifiesTasks", events = "notifiesEvents", allDay = "notifiesAllDay", allDayMinutes = "allDayMinutes"
+		/// 車の乗り降りで、ショートカットから呼ばれたことがある。
+		static let enteredCar = "enteredCar", leftCar = "leftCar"
 		static let usualMinutes = 9 * 60
 	}
 
@@ -31,7 +33,8 @@ final class Notifier: NSObject {
 	/// アカウントを消した後の保存先。残った処理が後から呼んでも、もう予約しない。
 	@ObservationIgnored private var retired: AlertPlanner?
 	@ObservationIgnored private var planner: AlertPlanner?
-	private static let category = "task", completeAction = "complete"
+	fileprivate static let category = "task"
+	private static let completeAction = "complete"
 
 	override init() {
 		super.init()
@@ -60,6 +63,22 @@ final class Notifier: NSObject {
 		await task.value
 	}
 
+	/// 車とつながったか切れたとき。純正と同じく、前の通知が残っているリマインダーは、出し直さない。
+	func ringCar(_ planner: AlertPlanner, leaving: Bool) async throws {
+		let previous = last
+		let task = Task {
+			await previous?.value
+			let plan = try await planner.plan(now: .now, options: AlertOptions(tasks: Self.options.tasks, events: false))
+			guard planner !== retired else { return }
+			let center = UNUserNotificationCenter.current()
+			let shown = Set(await center.deliveredNotifications().map(\.request.identifier))
+			for alert in plan.carAlerts where alert.trigger == (leaving ? .leaveCar : .enterCar) && !shown.contains(alert.id) { try await center.add(alert.request) }
+		}
+		// アカウントを消すときに、出し終わるのを待ってから片付けられるようにする。
+		last = Task { _ = await task.result }
+		try await task.value
+	}
+
 	/// アカウントを消したとき。
 	func clear(_ planner: AlertPlanner) async {
 		(retired, tapped, self.planner, hasPlaces) = (planner, nil, nil, false)
@@ -78,7 +97,7 @@ final class Notifier: NSObject {
 	private func schedule(_ plan: AlertPlan, mayAsk: Bool) async {
 		let center = UNUserNotificationCenter.current()
 		// 鳴らすものができてから尋ねる。始めに尋ねると、何のためか分からない。
-		if mayAsk, !plan.alerts.isEmpty || plan.hasPlaces, await center.notificationSettings().authorizationStatus == .notDetermined {
+		if mayAsk, !plan.alerts.isEmpty || plan.hasPlaces || !plan.carAlerts.isEmpty, await center.notificationSettings().authorizationStatus == .notDetermined {
 			_ = try? await center.requestAuthorization(options: [.alert, .sound])
 		}
 		isDenied = await center.notificationSettings().authorizationStatus == .denied
@@ -89,7 +108,7 @@ final class Notifier: NSObject {
 		let wanted = Dictionary(plan.alerts.map { ($0.id, $0) }) { first, _ in first }
 		let pending = Set(await center.pendingNotificationRequests().map(\.identifier))
 		center.removePendingNotificationRequests(withIdentifiers: pending.subtracting(wanted.keys).sorted())
-		for alert in plan.alerts where !pending.contains(alert.id) { try? await center.add(alert.request(category: alert.canComplete ? Self.category : "")) }
+		for alert in plan.alerts where !pending.contains(alert.id) { try? await center.add(alert.request) }
 
 		// 済ませたか、期日を変えたリマインダーの通知を、通知センターに残さない。
 		let stale = await center.deliveredNotifications().map(\.request).filter { request in
@@ -103,7 +122,7 @@ final class Notifier: NSObject {
 extension Notifier: UNUserNotificationCenterDelegate {
 	/// アプリを開いている間も、ほかのアプリと同じように出す。
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
-		completionHandler([.banner, .list, .sound])
+		completionHandler(notification.request.content.interruptionLevel == .passive ? .list : [.banner, .list, .sound])
 	}
 
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
@@ -118,22 +137,28 @@ extension Notifier: UNUserNotificationCenterDelegate {
 }
 
 private extension PlannedAlert {
-	func request(category: String) -> UNNotificationRequest {
+	var request: UNNotificationRequest {
 		let content = UNMutableNotificationContent()
-		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, .default, category, list)
+		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, level == .quiet ? nil : .default, canComplete ? Notifier.category : "", list)
+		content.interruptionLevel = switch level {
+		case .quiet: .passive
+		case .usual: .active
+		case .urgent: .timeSensitive
+		}
 		content.userInfo = info
 		return UNNotificationRequest(identifier: id, content: content, trigger: systemTrigger)
 	}
 
-	private var systemTrigger: UNNotificationTrigger {
+	private var systemTrigger: UNNotificationTrigger? {
 		switch trigger {
 		case .time(let date): Self.trigger(at: date)
 		case .arrive(let place): Self.trigger(for: place, id: id, leaving: false)
 		case .leave(let place): Self.trigger(for: place, id: id, leaving: true)
+		case .enterCar, .leaveCar: nil
 		}
 	}
 
-	/// 済ませるまでは、着くたびに鳴らす。通りかかっただけの 1 度で終わると、用のあるときに鳴らない。
+	/// 純正と同じく、済ませるまでは着くたびに鳴らす。
 	private static func trigger(for place: Place, id: String, leaving: Bool) -> UNNotificationTrigger {
 		let region = CLCircularRegion(center: place.coordinate, radius: min(place.radius, CLLocationManager().maximumRegionMonitoringDistance), identifier: id)
 		(region.notifyOnEntry, region.notifyOnExit) = (!leaving, leaving)
