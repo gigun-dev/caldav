@@ -32,15 +32,8 @@ final class EventEditingUITests: XCTestCase {
 		app.buttons["保存"].tap()
 	}
 
-	/// サーバーに届くまで待つ。
 	private func expectOnServer(_ message: String, file: StaticString = #filePath, line: UInt = #line, _ matches: ([String]) -> Bool) async throws {
-		var texts: [String] = []
-		for _ in 0 ..< 20 {
-			texts = try await server.events()
-			if matches(texts) { return }
-			try await Task.sleep(for: .milliseconds(500))
-		}
-		XCTFail("\(message)\n\(texts.joined(separator: "\n"))", file: file, line: line)
+		try await app.wait(for: server, message, file: file, line: line, matches)
 	}
 
 	func test新しい予定を作る() async throws {

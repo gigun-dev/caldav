@@ -61,6 +61,9 @@ public final class CalendarModel {
 
 	public func newEvent(in list: String, now: Date = .now) -> EventDraft { EventDraft(on: selected, in: list, now: now, device: device) }
 
+	/// 時間軸の空きを押さえて決めた日時で作る。
+	public func newEvent(in list: String, at drag: EventDrag) -> EventDraft { EventDraft(from: drag.start, to: drag.end, in: list, device: device) }
+
 	/// 詳細を開く。表示した後に消えていれば nil。
 	public func open(_ occurrence: EventOccurrence) async -> EventDraft? {
 		guard let text = try? await store.item(occurrence.href)?.current else { return nil }

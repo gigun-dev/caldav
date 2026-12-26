@@ -33,7 +33,9 @@ struct CalendarView: View {
 			add: target.map { list in { opened = model.newEvent(in: list.href) } })
 		NavigationStack(path: $path) {
 			MonthView(model: model, days: days, tints: tints, notice: notice, bar: bar) { path = [.day] }
-				.navigationDestination(for: Screen.self) { _ in DayView(model: model, days: days, tints: tints, notice: notice, bar: bar, open: open) }
+				.navigationDestination(for: Screen.self) { _ in
+					DayView(model: model, days: days, tints: tints, notice: notice, bar: bar, writable: Set(writable.map(\.href)), newEvents: target?.href, opened: $opened, syncSoon: account.syncSoon)
+				}
 		}
 		.sheet(isPresented: $isChoosingCalendars) { CalendarsView(calendars: calendars, hidden: model.hidden, setHidden: setHidden) }
 		.sheet(isPresented: $isShowingNotices) { EventNoticesView(model: model, syncSoon: account.syncSoon) }
@@ -41,10 +43,6 @@ struct CalendarView: View {
 		.environment(\.today, today)
 		.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in today = .now }
 		.task { await model.run() }
-	}
-
-	private func open(_ occurrence: EventOccurrence) {
-		Task { opened = await model.open(occurrence) }
 	}
 
 	private func setHidden(_ hidden: Set<String>) {

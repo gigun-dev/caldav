@@ -11,6 +11,10 @@ enum DayMetrics {
 
 	static func y(_ minute: Int) -> CGFloat { top + CGFloat(minute) * hour / 60 }
 
+	static func minute(y: CGFloat) -> Double { Double((y - top) * 60 / hour) }
+	/// 時間軸の座標。横に送っても動かない。
+	static let space = "timeline"
+
 	static func minute(_ date: Date) -> Int {
 		let parts = Calendar(identifier: .gregorian).dateComponents([.hour, .minute], from: date)
 		return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)

@@ -36,7 +36,11 @@ public struct EventDraft: Sendable, Identifiable {
 		let calendar = Calendar.gregorian(device)
 		let next = calendar.nextDate(after: now, matching: DateComponents(minute: 0, second: 0), matchingPolicy: .nextTime) ?? now
 		let start = calendar.isDate(day, inSameDayAs: now) ? next : calendar.date(bySettingHour: calendar.component(.hour, from: now), minute: 0, second: 0, of: day) ?? next
-		original = EventDetails(calendar: list, start: Due(date: start, hasTime: true, timeZone: device), end: Due(date: start.addingTimeInterval(3600), hasTime: true, timeZone: device))
+		self.init(from: start, to: start.addingTimeInterval(3600), in: list, device: device)
+	}
+
+	init(from start: Date, to end: Date, in list: String, device: TimeZone) {
+		original = EventDetails(calendar: list, start: Due(date: start, hasTime: true, timeZone: device), end: Due(date: end, hasTime: true, timeZone: device))
 		(details, occurrence, canChangeSeries, base, self.device) = (original, nil, true, "", device)
 	}
 
@@ -47,6 +51,12 @@ public struct EventDraft: Sendable, Identifiable {
 		(original, self.details, self.occurrence, base, self.device) = (details, details, occurrence, text, device)
 		// 日付を足した回(RDATE)は規則に合わないので、そこから規則を始め直せない。
 		canChangeSeries = event.master.map { $0.start.date == key || (!event.isIncomplete && (event.rule == nil || !event.added.contains(key))) } ?? false
+	}
+
+	/// 時間軸で動かした日時にする。
+	public mutating func move(to drag: EventDrag) {
+		details.setStart(drag.start)
+		details.setEnd(drag.end)
 	}
 
 	/// 保存するときに選んでもらう範囲。空なら、選ばずに保存する。
