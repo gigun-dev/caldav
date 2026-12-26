@@ -277,6 +277,30 @@ private let varied = calendar(
 		#expect(found == (["20270104", "20270201", "20270301"] + (isExcluded ? [] : ["20270315"])).map { date($0 + "T100000") })
 	}
 
+	@Test func 日数で書いた長さは分けても残る() throws {
+		// 2027-03-14 に夏時間が始まる。
+		let newYork = try #require(TimeZone(identifier: "America/New_York")), zone = Calendar.gregorian(newYork)
+		func date(_ text: String) throws -> Date { try #require(zone.date(iCalendar: text)) }
+		let text = calendar(["SUMMARY:A", "DTSTART;TZID=America/New_York:20270311T090000", "DURATION:P1D", "RRULE:FREQ=DAILY;COUNT=5"])
+		func found(_ text: String) throws -> [EventOccurrence] {
+			try #require(CalendarEvent(text, device: newYork)).occurrences(in: DateInterval(start: try date("20270301"), end: try date("20270401")), href: work + "e.ics", list: work)
+		}
+		let second = try date("20270312T090000")
+		let occurrence = try #require(try found(text).first { $0.start == second })
+		var draft = try #require(EventDraft(occurrence, text: text, device: newYork))
+		draft.details.title = "B"
+		let renamed = try #require(draft.saving(.following, now: clock).created.first?.text)
+		#expect(lines(renamed, "DURATION") == ["DURATION:P1D"])
+		#expect(lines(renamed, "DTEND").isEmpty)
+		let last = try date("20270314T090000")
+		#expect(try found(renamed).first { $0.key < last && $0.end >= last }?.end == last)
+		// 長さを変えたら、終わりの日時で書く。
+		draft.details.setEnd(try date("20270312T100000"))
+		let shorter = try #require(draft.saving(.following, now: clock).created.first?.text)
+		#expect(lines(shorter, "DURATION").isEmpty)
+		#expect(lines(shorter, "DTEND") == ["DTEND;TZID=America/New_York:20270312T100000"])
+	}
+
 	@Test func 数時間おきの予定は除いた回も終わりも同じ長さだけ動く() throws {
 		let text = calendar(["DTSTART;TZID=Asia/Tokyo:20270104T090000", "RRULE:FREQ=HOURLY;INTERVAL=2;UNTIL=20270104T040000Z", "EXDATE;TZID=Asia/Tokyo:20270104T110000"])
 		var draft = try open(text, at: "20270104T090000")
