@@ -63,7 +63,8 @@ final class Notifier: NSObject {
 		await task.value
 	}
 
-	/// 車とつながったか切れたとき。純正と同じく、前の通知が残っているリマインダーは、出し直さない。
+	/// 車とつながったか切れたとき。同じ通知が残っていれば、出し直さない。
+	/// 比べるのはリマインダーではなく通知。時刻の通知が残っているだけで車の通知まで止めると、頼まれた知らせを失う。
 	func ringCar(_ planner: AlertPlanner, leaving: Bool) async throws {
 		let previous = last
 		let task = Task {
