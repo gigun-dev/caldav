@@ -330,6 +330,8 @@ final class TasksUITests: XCTestCase {
 	}
 
 	func test詳細で別のリストへ移す() async throws {
+		// 途中で止めたテストは後片付けをしないので、始める前にも消す。
+		try await server.removeWorkList()
 		try await server.addWorkList()
 		addTeardownBlock { [server] in try await server.removeWorkList() }
 		// リストの一覧は、同期したときに変わる。
