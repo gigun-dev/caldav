@@ -16,6 +16,7 @@ final class EventEditingUITests: XCTestCase {
 	}
 
 	private func open(_ title: String) {
+		app.showMorning()
 		app.events(title).firstMatch.tap()
 		XCTAssert(app.buttons["編集"].waitForExistence(timeout: 5))
 	}
