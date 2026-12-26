@@ -42,8 +42,7 @@ import {
 	type ResourceWritePrecondition,
 } from "../ports";
 // G-3: PUT 時に first/last occurrence 索引(bounds)を計算する。RecurrenceIterator は
-// RRULE 反復だけを domain の外へ委譲する port(実装は infrastructure/recurrence の
-// ical.js アダプタ)なので、application 層はここでも port 型にしか依存しない。
+// RRULE 反復の port(実装は domain/ical/recurrence の RRuleIterator)で、application 層はここでも port 型にしか依存しない。
 import {
 	computeOccurrenceBounds,
 	zoneResolverFor,

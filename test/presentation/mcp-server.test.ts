@@ -28,7 +28,8 @@ import { createMcpApp } from "../../src/presentation/mcp/server";
 // S1(docs/modeling/14): delete-* はトークン必須化されたので、既存の delete 挙動テストは免除トークン
 // (kind:"card")を confirmToken に添えて実行する(確認フロー自体の e2e は下の describe「S1 確認カード」で別途検証)。
 import { signConfirmToken } from "../../src/presentation/mcp/confirm-token";
-import { StaticBearerAuth, IcaljsRRuleIterator, NoopTelemetryAdapter, NoopCardTelemetryAdapter } from "../../src/infrastructure";
+import { StaticBearerAuth, NoopTelemetryAdapter, NoopCardTelemetryAdapter } from "../../src/infrastructure";
+import { RRuleIterator } from "../../src/domain/ical/recurrence";
 import { AppleColor, CalendarCollection, CalendarObjectResource, collectionId, principalPath, resourceUri } from "../../src/domain/caldav";
 import {
 	FakeCalendarCollectionRepository,
@@ -81,7 +82,7 @@ let repos: {
 	uow: FakeCollectionUnitOfWork;
 };
 // 反復 port。src/index.ts の recurrenceIterator と同じく状態を持たないので使い回して良い。
-const recurrenceIterator = new IcaljsRRuleIterator();
+const recurrenceIterator = new RRuleIterator();
 // mcpApp: createMcpApp を直接組んだテスト専用サブアプリ。OAuthProvider を経由せず、
 // 認証は元の StaticBearerAuth のまま(このテストの目的はツールの振る舞い検証であって
 // OAuth フローの検証ではない — ファイル冒頭コメント参照)。

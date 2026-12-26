@@ -2,7 +2,8 @@
 // 本番への call は行わない。認証値は既存 ignored ファイルから読み、出力には含めない。
 import { Hono } from "hono";
 import { createMcpApp } from "../src/presentation/mcp/server";
-import { StaticBearerAuth, IcaljsRRuleIterator, NoopTelemetryAdapter, NoopCardTelemetryAdapter } from "../src/infrastructure";
+import { StaticBearerAuth, NoopTelemetryAdapter, NoopCardTelemetryAdapter } from "../src/infrastructure";
+import { RRuleIterator } from "../src/domain/ical/recurrence";
 import { FakeCalendarCollectionRepository, FakeCalendarObjectResourceRepository, FakeCollectionUnitOfWork } from "../test/application/fakes";
 
 const output = process.argv[2];
@@ -11,7 +12,7 @@ const collections = new FakeCalendarCollectionRepository();
 const resources = new FakeCalendarObjectResourceRepository();
 const app = new Hono().route("/mcp", createMcpApp(() => ({
 	auth: new StaticBearerAuth({ mcpToken: "schema-fixture", username: "fixture" }),
-	collectionRepo: collections, resourceRepo: resources, iterator: new IcaljsRRuleIterator(),
+	collectionRepo: collections, resourceRepo: resources, iterator: new RRuleIterator(),
 	uow: new FakeCollectionUnitOfWork(resources, collections), confirmSecret: "fixture",
 	telemetry: new NoopTelemetryAdapter(), cardTelemetry: new NoopCardTelemetryAdapter(),
 	geocoding: { searchLocation: async () => [] },

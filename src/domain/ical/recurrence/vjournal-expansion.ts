@@ -40,6 +40,7 @@ import {
 	untilEpochOf,
 	ruleWithoutUntilForIterator,
 	overlapsRange,
+	startExistsIn,
 } from "./expansion";
 
 export interface VJournalOverlapInput {
@@ -121,7 +122,7 @@ export function vjournalOverlapsRange(
 		if (overlapsRange(period, range)) return true;
 	}
 
-	for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate)) {
+	for (const wf of iterator.iterate(ruleForIterator, dtstartFields, masterIsDate, startExistsIn(dtstart, opts.zoneOf))) {
 		const localValue = masterIsDate
 			? { year: wf.year, month: wf.month, day: wf.day }
 			: reconstructCalDateTime(dtstart, wf);

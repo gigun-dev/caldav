@@ -36,7 +36,7 @@ import {
 	D1CollectionUnitOfWork,
 	D1PrincipalRepository,
 } from "../../src/infrastructure/d1/repositories";
-import { IcaljsRRuleIterator } from "../../src/infrastructure/recurrence/icaljs-rrule-iterator";
+import { RRuleIterator } from "../../src/domain/ical/recurrence";
 import { ConcurrencyConflictError, type CalendarObjectResourceRepository } from "../../src/application/ports";
 import { ETagConditionError, PutCalendarObject } from "../../src/application/usecases/put-calendar-object";
 import { UpdateEvent } from "../../src/application/usecases/update-event";
@@ -313,7 +313,7 @@ function conflictInjectingRepo(
 }
 
 describe("UpdateEvent: S-B 同一リソース競合の自動リトライ", () => {
-	const iterator = new IcaljsRRuleIterator();
+	const iterator = new RRuleIterator();
 
 	/** 共通シナリオ: v1 を作成 → stale(v1)を捕捉 → 他クライアントが summary を書き換え(v2)。 */
 	async function seedConflict(ownerPath: string, colId: string) {

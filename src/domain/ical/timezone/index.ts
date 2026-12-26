@@ -27,6 +27,7 @@ export {
 	type LocalFields,
 	getZoneOffsetMillis,
 	localFieldsToEpochMillis,
+	localTimeExists,
 	epochMillisToLocalFields,
 	calDateTimeToEpochMillis,
 	calDateStartEpochMillis,

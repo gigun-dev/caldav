@@ -39,7 +39,7 @@ import {
 	type ResourceWritePrecondition,
 } from "../../src/application/ports";
 import type { ComponentKind } from "../../src/domain/caldav";
-import { IcaljsRRuleIterator } from "../../src/infrastructure/recurrence/icaljs-rrule-iterator";
+import { RRuleIterator } from "../../src/domain/ical/recurrence";
 import type { OccurrenceBounds } from "../../src/domain/ical/recurrence";
 
 // =============================================================================
@@ -563,9 +563,9 @@ export class FakeCollectionUnitOfWork implements CollectionUnitOfWork {
 // =============================================================================
 
 // G-3: PutCalendarObject / CalendarQuery が RRULE 展開に使う RecurrenceIterator port の
-// 実装。ここでも本物の ical.js アダプタを使う(port 自体はテスト対象外で、フェイクにする
+// 実装。ここでも本物の実装を使う(port 自体はテスト対象外で、フェイクにする
 // 意味が薄い — expansion.test.ts と同じ判断)。
-export const TEST_RECURRENCE_ITERATOR = new IcaljsRRuleIterator();
+export const TEST_RECURRENCE_ITERATOR = new RRuleIterator();
 
 /** テスト用のデフォルトオーナー。 */
 export const TEST_OWNER = principalPath("/principals/users/test/") as PrincipalRef;
