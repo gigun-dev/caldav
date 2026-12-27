@@ -134,8 +134,9 @@ extension TaskDocument {
 			mine += snoozes(of: alarm.alarmID, in: theirs)
 			changed = true
 		}
-		// 元の通知が消えた後に、後にしたもの。
-		for id in Set(theirs.compactMap(\.snoozedID)).subtracting(theirs.compactMap(\.alarmID)).sorted() {
+		// 元の通知が消えた後に、後にしたもの。前の内容も見ないと、消したことに気づかず戻してしまう。
+		func orphans(_ alarms: [[Line]]) -> Set<String> { Set(alarms.compactMap(\.snoozedID)).subtracting(alarms.compactMap(\.alarmID)) }
+		for id in orphans(theirs).union(orphans(before).subtracting(theirs.compactMap(\.alarmID))).sorted() {
 			let new = snoozes(of: id, in: theirs)
 			guard !sameBytes(texts(new), texts(snoozes(of: id, in: before))), !sameBytes(texts(new), texts(snoozes(of: id, in: mine))) else { continue }
 			mine.removeAll { $0.snoozedID == id }
