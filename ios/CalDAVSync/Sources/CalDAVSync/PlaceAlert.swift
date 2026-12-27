@@ -39,7 +39,7 @@ public enum PlaceAlert: Hashable, Sendable {
 	public static func alert(at place: Place, leaving: Bool) -> PlaceAlert { leaving ? .leave(place) : .arrive(place) }
 }
 
-public struct Place: Hashable, Sendable {
+public struct Place: Hashable, Sendable, Codable {
 	/// 純正の円の下限。これより小さいと、位置の誤差で鳴らないことがある。
 	public static let smallestRadius = 100.0
 	/// 純正の円の上限。

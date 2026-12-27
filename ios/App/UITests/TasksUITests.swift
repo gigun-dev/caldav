@@ -334,7 +334,8 @@ final class TasksUITests: XCTestCase {
 	private func waitForText(of title: String, _ parts: [String], line: UInt = #line) async throws {
 		var text = ""
 		for _ in 0 ..< 50 where !parts.allSatisfy(text.contains) {
-			text = try await server.text(of: title) ?? ""
+			// 長い行の折り返しを戻す(RFC 5545 §3.1)。
+			text = try await (server.text(of: title) ?? "").replacingOccurrences(of: "\r\n ", with: "")
 			try await Task.sleep(for: .milliseconds(200))
 		}
 		for part in parts { XCTAssert(text.contains(part), "\(part)\n\(text)", line: line) }
@@ -375,6 +376,26 @@ final class TasksUITests: XCTestCase {
 			try await Task.sleep(for: .milliseconds(200))
 		}
 		XCTAssertFalse(text.contains("VALARM"), text)
+	}
+
+	func test登録した自宅を行のボタンと詳細で選べる() async throws {
+		// 登録の画面は地図と通信が要るので、登録した後の状態から始める。
+		let home = #"{"title":"自宅","address":"東京都千代田区","latitude":35.681236,"longitude":139.767125,"radius":100}"#
+		app.terminate()
+		app.launchQuietly(["-homePlace", "<" + home.utf8.map { String(format: "%02x", $0) }.joined() + ">"])
+		openList()
+		write("Alpha")
+		row("Alpha").tap()
+		app.buttons["場所"].firstMatch.tap()
+		XCTAssertFalse(app.buttons["勤務先到着時"].exists)
+		app.buttons["自宅到着時"].firstMatch.tap()
+		XCTAssertEqual(app.buttons["場所"].firstMatch.value as? String, "自宅")
+		done.tap()
+		try await waitForText(of: "Alpha", ["X-APPLE-PROXIMITY:ARRIVE", "X-TITLE=自宅:geo:35.681236,139.767125"])
+		openDetails(of: "Alpha")
+		app.swipeUp()
+		XCTAssert(app.buttons["自宅"].firstMatch.isSelected)
+		attach("自宅")
 	}
 
 	func test乗車時と降車時を選べて用意のしかたを出す() async throws {

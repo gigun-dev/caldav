@@ -8,6 +8,7 @@ struct TaskListsView: View {
 	let setNotifications: () -> Void
 	@Environment(Session.self) private var session
 	@State private var isConfirmingSignOut = false
+	@State private var isSettingPlaces = false
 	@State private var path: [String] = []
 	/// 書き始めるリスト。
 	@State private var adding: String?
@@ -39,6 +40,7 @@ struct TaskListsView: View {
 				ToolbarSpacer(.flexible, placement: .bottomBar)
 				ToolbarOverflowMenu {
 					Button("通知", systemImage: "bell", action: setNotifications)
+					Button("自宅と勤務先", systemImage: "house") { isSettingPlaces = true }
 					Button("アカウントを削除", systemImage: "trash", role: .destructive) { isConfirmingSignOut = true }
 				}
 			}
@@ -46,6 +48,12 @@ struct TaskListsView: View {
 				Button("削除", role: .destructive) { Task { await session.signOut() } }
 			} message: {
 				Text("サーバーの内容は残ります。まだ送っていない変更は失われます。")
+			}
+		}
+		.sheet(isPresented: $isSettingPlaces) {
+			NavigationStack {
+				KnownPlacesView()
+					.toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了", systemImage: "checkmark") { isSettingPlaces = false } } }
 			}
 		}
 		.onChange(of: session.notifier.opened, initial: true) { open() }
@@ -56,6 +64,7 @@ struct TaskListsView: View {
 
 	private func open() {
 		guard let target = session.notifier.opened, target.kind == .task else { return }
+		isSettingPlaces = false
 		switch target {
 		case .newTask:
 			// 起動した直後は、まだ読んでいない。読み終えたら、もう一度ここへ来る。

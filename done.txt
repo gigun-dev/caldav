@@ -63,3 +63,4 @@ x 2026-12-27 2026-12-27 通知を長押しして後で知らせる(1時間後・
 x 2026-12-27 2026-12-27 予定の通知でも後で知らせる時刻を選べるようにする(純正の条件は CALNSnoozeCategory) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0105
 x 2026-12-27 2026-12-27 リマインダーの通知に、純正と同じく期日をいつも出す(今は期日と違う時刻に鳴るときだけ) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0106
 x 2026-12-27 2026-12-27 編集中の行に純正と同じ日付・場所のボタンを出す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0100
+x 2026-12-27 2026-12-27 場所の通知の「自宅」を、アプリで一度登録して選べるようにする +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0099
