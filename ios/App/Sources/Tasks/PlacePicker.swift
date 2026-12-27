@@ -5,6 +5,9 @@ import SwiftUI
 /// 場所を選び、着いたとみなす範囲を決める。選んだものは、すぐ詳細画面に写る。
 struct PlacePicker: View {
 	@Binding var alert: PlaceAlert?
+	/// 自宅や勤務先を登録しているとき。場所と範囲だけを決める。
+	private let registering: KnownPlace?
+	private let known = KnownPlaces()
 	@State private var query = ""
 	@State private var isSearching: Bool
 	@State private var suggestions = PlaceSuggestions()
@@ -14,8 +17,8 @@ struct PlacePicker: View {
 
 	private enum Choice: Hashable { case current, found(MKLocalSearchCompletion) }
 
-	init(alert: Binding<PlaceAlert?>) {
-		_alert = alert
+	init(alert: Binding<PlaceAlert?>, registering: KnownPlace? = nil) {
+		(_alert, self.registering) = (alert, registering)
 		// 選んだ後に開いたら、範囲を直せるように地図を見せる。
 		_isSearching = State(initialValue: alert.wrappedValue?.place == nil)
 	}
@@ -27,23 +30,36 @@ struct PlacePicker: View {
 			List {
 				if isBlank {
 					row("現在地", "", "location.circle.fill", .gray, .current)
-					if let place = alert?.place {
-						PlaceRow(title: place.title, detail: place.addressLine, image: "mappin.circle.fill", color: .red) {
-							Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true)
+					if registering == nil {
+						ForEach(known.registered, id: \.kind) { kind, place in
+							Button {
+								alert = .alert(at: place, leaving: alert?.isLeaving ?? false)
+								(pending, isSearching) = (nil, false)
+							} label: {
+								PlaceRow(title: kind.name, detail: place.addressLine, image: kind.image, color: kind.color, isRound: true) { if chosen == kind { checkmark } }
+							}
+							.buttonStyle(.plain)
+							.accessibilityAddTraits(chosen == kind ? .isSelected : [])
 						}
-						.accessibilityElement(children: .combine).accessibilityAddTraits(.isSelected)
 					}
+					if let place = alert?.place, chosen == nil {
+						PlaceRow(title: place.title, detail: place.addressLine, image: "mappin.circle.fill", color: .red) { checkmark }
+							.accessibilityElement(children: .combine).accessibilityAddTraits(.isSelected)
+					}
+					if registering == nil { NavigationLink("自宅と勤務先を登録") { KnownPlacesView() } }
 				} else {
 					ForEach(suggestions.found, id: \.self) { row($0.title, $0.subtitle, "mappin.circle.fill", .red, .found($0)) }
 				}
 			}
 			.listStyle(.plain)
 			if !isSearching, let alert, let place = alert.place {
-				Picker("鳴らすとき", selection: Binding { alert.isLeaving } set: { self.alert = .alert(at: place, leaving: $0) }) {
-					Text("到着時").tag(false)
-					Text("出発時").tag(true)
+				if registering == nil {
+					Picker("鳴らすとき", selection: Binding { alert.isLeaving } set: { self.alert = .alert(at: place, leaving: $0) }) {
+						Text("到着時").tag(false)
+						Text("出発時").tag(true)
+					}
+					.pickerStyle(.segmented).fixedSize().padding(.vertical, 8)
 				}
-				.pickerStyle(.segmented).fixedSize().padding(.vertical, 8)
 				RadiusMap(place: place) { radius in
 					var place = place
 					place.radius = radius
@@ -56,9 +72,13 @@ struct PlacePicker: View {
 		.onChange(of: query) { suggestions.search(query) }
 		.task(id: pending) { await resolve() }
 		.alert("場所が分かりませんでした", isPresented: $hasFailed) {} message: { Text("通信と位置情報の許可を確かめて、もう一度試してください。") }
-		.navigationTitle("場所")
+		.navigationTitle(registering?.name ?? "場所")
 		.navigationBarTitleDisplayMode(.inline)
 	}
+
+	private var chosen: KnownPlace? { registering == nil ? known.kind(of: alert?.place) : nil }
+
+	private var checkmark: some View { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true) }
 
 	private func row(_ title: String, _ detail: String, _ image: String, _ color: Color, _ choice: Choice) -> some View {
 		Button { pending = choice } label: {
@@ -84,11 +104,20 @@ struct PlacePicker: View {
 
 private struct PlaceRow<Accessory: View>: View {
 	let title: String, detail: String, image: String, color: Color
+	/// 絵に丸い地がないので、付ける。
+	var isRound = false
 	@ViewBuilder let accessory: Accessory
 
 	var body: some View {
 		HStack(spacing: 12) {
-			Image(systemName: image).font(.title).foregroundStyle(.white, color).accessibilityHidden(true)
+			Group {
+				if isRound {
+					Image(systemName: image).font(.footnote).foregroundStyle(.white).frame(width: 32, height: 32).background(color, in: .circle)
+				} else {
+					Image(systemName: image).font(.title).foregroundStyle(.white, color)
+				}
+			}
+			.accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 2) {
 				Text(title)
 				if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }

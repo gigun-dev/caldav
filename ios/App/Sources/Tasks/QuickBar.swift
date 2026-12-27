@@ -9,6 +9,7 @@ struct QuickBar: View {
 	let isLocating: Bool
 	let locate: () -> Void
 	let stopLocating: () -> Void
+	private let known = KnownPlaces()
 
 	var body: some View {
 		ScrollView(.horizontal) {
@@ -72,10 +73,12 @@ struct QuickBar: View {
 
 	private var place: some View {
 		let name = details.place.map { $0.place?.title ?? $0.label }
+		let chosen = details.place?.isLeaving == false ? known.kind(of: details.place?.place) : nil
 		return Menu {
 			placeOption("なし", isOn: details.place == nil, nil)
 			Divider()
 			Button("現在地", systemImage: "location.fill", action: locate)
+			ForEach(known.registered, id: \.kind) { kind, place in placeOption(kind.name + "到着時", kind.image, isOn: chosen == kind, .arrive(place)) }
 			placeOption("乗車時", "car.fill", isOn: details.place == .enterCar, .enterCar)
 			placeOption("降車時", "car.fill", isOn: details.place == .leaveCar, .leaveCar)
 			Button("カスタム", systemImage: "ellipsis") {

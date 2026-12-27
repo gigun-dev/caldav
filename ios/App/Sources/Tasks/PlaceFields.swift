@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 詳細画面の「場所」。オンにすると、純正と同じく現在地で始める。
 struct PlaceFields: View {
-	private enum Source { case current, enterCar, leaveCar, custom }
+	private enum Source: Equatable { case current, known(KnownPlace), enterCar, leaveCar, custom }
 
 	@Binding var alert: PlaceAlert?
 	@Binding var picksPlace: Bool
@@ -12,6 +12,7 @@ struct PlaceFields: View {
 	/// 現在地を調べている間だけ値がある。
 	@State private var search: UUID?
 	@State private var hasFailed = false
+	private let known = KnownPlaces()
 	@AppStorage(Notifier.Setting.enteredCar) private var hasEnteredCar = false
 	@AppStorage(Notifier.Setting.leftCar) private var hasLeftCar = false
 	@Environment(Session.self) private var session
@@ -29,6 +30,9 @@ struct PlaceFields: View {
 
 	private var problem: LocationAccess.Problem? { isOn && (alert == nil || alert?.place != nil || source == .current) ? session.notifier.location.problem : nil }
 
+	/// 開いたときの場所は、どのボタンで選んだものか分からない。登録した場所なら、そのボタンに印を付ける。
+	private var selected: Source? { source ?? known.kind(of: alert?.place).map(Source.known) }
+
 	/// 一度も呼ばれていなければ、まだ用意していないとみなす。
 	private var needsAutomation: Bool { isOn && (alert == .enterCar && !hasEnteredCar || alert == .leaveCar && !hasLeftCar) }
 
@@ -44,6 +48,9 @@ struct PlaceFields: View {
 				ScrollView(.horizontal) {
 					HStack(spacing: 20) {
 						choice("現在地", "location.fill", .current) { findCurrent() }
+						ForEach(known.registered, id: \.kind) { kind, place in
+							choice(kind.name, kind.image, .known(kind), color: kind.color) { choose(.alert(at: place, leaving: alert?.isLeaving ?? false), .known(kind)) }
+						}
 						choice("乗車時", "car.fill", .enterCar, color: .blue) { choose(.enterCar, .enterCar) }
 						choice("降車時", "car.fill", .leaveCar, color: .blue) { choose(.leaveCar, .leaveCar) }
 						choice("カスタム", "ellipsis", .custom) { pick() }
@@ -68,18 +75,18 @@ struct PlaceFields: View {
 		}
 	}
 
-	private func choice(_ title: LocalizedStringKey, _ image: String, _ kind: Source, color: Color = .gray, action: @escaping () -> Void) -> some View {
+	private func choice(_ title: String, _ image: String, _ kind: Source, color: Color = .gray, action: @escaping () -> Void) -> some View {
 		Button(action: action) {
 			VStack(spacing: 6) {
 				Image(systemName: image).font(.title3).foregroundStyle(.white).frame(width: 48, height: 48).background(color, in: .circle).accessibilityHidden(true)
 				Text(title).font(.caption)
 					.padding(.horizontal, 8).padding(.vertical, 2)
-					.foregroundStyle(source == kind ? .white : .primary)
-					.background(source == kind ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .capsule)
+					.foregroundStyle(selected == kind ? .white : .primary)
+					.background(selected == kind ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .capsule)
 			}
 		}
 		.buttonStyle(.plain)
-		.accessibilityAddTraits(source == kind ? .isSelected : [])
+		.accessibilityAddTraits(selected == kind ? .isSelected : [])
 	}
 
 	@ViewBuilder private func chosen(_ alert: PlaceAlert) -> some View {
