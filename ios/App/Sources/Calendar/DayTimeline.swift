@@ -151,15 +151,6 @@ private struct EventBlock: View {
 	}
 }
 
-extension EventOccurrence {
-	var displayTitle: String { title.isEmpty ? "名称未設定" : title }
-}
-
-extension Color {
-	/// 薄い色の上でも読める濃さにする。
-	func readable(_ amount: Double) -> Color { mix(with: .primary, by: amount) }
-}
-
 /// 時間軸の見えている範囲。スクロールのたびに変わるので、使う部品だけが描き直すように分ける。
 @Observable
 final class VisibleSpan {

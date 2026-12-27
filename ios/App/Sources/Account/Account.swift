@@ -20,11 +20,21 @@ final class Account {
 	private(set) var isOverdue = false
 
 	private let scheduler: SyncScheduler
+	@ObservationIgnored private let events: EventLibrary
+	@ObservationIgnored private var widgetUpdate: Task<Void, Never>?
+	private static let hiddenKey = "hiddenCalendars"
+
+	/// アプリで隠しているカレンダー。
+	var hiddenCalendars: Set<String> {
+		get { Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? []) }
+		set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.hiddenKey) }
+	}
 
 	init(settings: Settings, folder: URL) throws {
 		self.settings = settings
 		store = try TaskStore(path: folder.appending(path: "tasks.sqlite").path(percentEncoded: false), widgetFile: WidgetLink.file)
 		planner = AlertPlanner(store: store)
+		events = EventLibrary(store: store)
 		let passwords = PasswordStore(address: settings.address)
 		let transport = settings.address.transport {
 			guard let password = try passwords.password() else { throw MissingCredentials() }
@@ -54,8 +64,16 @@ final class Account {
 		for await _ in changes { await updateWidgets() }
 	}
 
+	/// 1 つずつ順に行う。予定を読んでから書くまでの間に別の呼び出しが書くと、古い内容で上書きする。
 	func updateWidgets() async {
-		if (try? await store.writeWidgetContent()) == true { WidgetCenter.shared.reloadAllTimelines() }
+		let previous = widgetUpdate
+		let update = Task {
+			await previous?.value
+			guard let schedule = try? await events.widgetSchedule(hidden: hiddenCalendars) else { return }
+			if (try? await store.writeWidgetContent(schedule)) == true { WidgetCenter.shared.reloadAllTimelines() }
+		}
+		widgetUpdate = update
+		await update.value
 	}
 
 	private func reload() async {

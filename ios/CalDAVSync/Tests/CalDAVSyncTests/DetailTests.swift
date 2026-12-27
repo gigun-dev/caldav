@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import CalDAVSync
 
-private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
 private let newYork = TimeZone(identifier: "America/New_York")!
 /// 2026-12-25 16:47 JST。純正を観察したときと同じ日時。
 private let observed = Date(timeIntervalSince1970: 1_798_184_820)

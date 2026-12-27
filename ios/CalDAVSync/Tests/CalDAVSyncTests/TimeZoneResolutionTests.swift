@@ -2,8 +2,7 @@ import Foundation
 import Testing
 @testable import CalDAVSync
 
-private let tokyo = TimeZone(identifier: "Asia/Tokyo")!, newYork = TimeZone(identifier: "America/New_York")!
-private func date(_ text: String, _ zone: TimeZone) -> Date { Calendar.gregorian(zone).date(iCalendar: text)! }
+private let newYork = TimeZone(identifier: "America/New_York")!
 
 /// Outlook の書き方。切り替えの規則を 1601 年から始める。
 private let eastern = [

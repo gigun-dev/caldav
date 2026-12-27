@@ -6,6 +6,13 @@ let list = "/dav/calendars/u/tasks/"
 let home = "/dav/calendars/u/"
 let now = Date(timeIntervalSinceReferenceDate: 819_765_685)
 
+let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+func date(_ text: String, _ zone: TimeZone = tokyo) -> Date { Calendar.gregorian(zone).date(iCalendar: text)! }
+
+func vevent(_ lines: String...) -> String {
+	(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:e"] + lines + ["END:VEVENT", "END:VCALENDAR"]).map { $0 + "\r\n" }.joined()
+}
+
 func ics(_ uid: String, _ lines: String...) -> String { ics(uid, lines) }
 func ics(_ uid: String, _ lines: [String]) -> String {
 	(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//caldav//client-sync//EN", "BEGIN:VTODO", "UID:\(uid)",
