@@ -6,8 +6,9 @@ struct QuickBar: View {
 	let details: TaskDetails
 	let change: (@escaping (inout TaskDetails) -> Void) -> Void
 	let customize: (QuickEditor.Kind) -> Void
-	@State private var search: Task<Void, Never>?
-	@State private var hasFailed = false
+	let isLocating: Bool
+	let locate: () -> Void
+	let stopLocating: () -> Void
 
 	var body: some View {
 		ScrollView(.horizontal) {
@@ -24,9 +25,9 @@ struct QuickBar: View {
 			.menuStyle(.button)
 			.buttonStyle(.plain)
 		}
+		.contentMargins(.trailing, 10, for: .scrollContent)
 		.scrollIndicators(.hidden)
 		.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-		.alert("現在地が分かりませんでした", isPresented: $hasFailed) {} message: { Text("位置情報の許可を確かめるか、「カスタム」で場所を選んでください。") }
 	}
 
 	private var day: some View {
@@ -74,14 +75,14 @@ struct QuickBar: View {
 		return Menu {
 			placeOption("なし", isOn: details.place == nil, nil)
 			Divider()
-			Button("現在地", systemImage: "location.fill") { locate() }
+			Button("現在地", systemImage: "location.fill", action: locate)
 			placeOption("乗車時", "car.fill", isOn: details.place == .enterCar, .enterCar)
 			placeOption("降車時", "car.fill", isOn: details.place == .leaveCar, .leaveCar)
 			Button("カスタム", systemImage: "ellipsis") {
-				stopSearch()
+				stopLocating()
 				customize(.place)
 			}
-		} label: { chip(name == nil ? "location" : "location.fill", name, isBusy: search != nil) }
+		} label: { chip(name == nil ? "location" : "location.fill", name, isBusy: isLocating) }
 			.accessibilityLabel("場所").accessibilityValue(name ?? "")
 	}
 
@@ -94,7 +95,7 @@ struct QuickBar: View {
 
 	private func placeOption(_ title: String, _ image: String? = nil, isOn: Bool, _ alert: PlaceAlert?) -> some View {
 		Toggle(isOn: Binding { isOn } set: { _ in
-			stopSearch()
+			stopLocating()
 			change { $0.place = alert }
 		}) {
 			if let image { Label(title, systemImage: image) } else { Text(title) }
@@ -114,23 +115,6 @@ struct QuickBar: View {
 		.frame(minWidth: 36, minHeight: 36)
 		.background(Color(.tertiarySystemFill), in: .capsule)
 		.contentShape(.capsule)
-	}
-
-	private func locate() {
-		guard search == nil else { return }
-		// 行の編集を終えても続け、分かったら項目に付ける。
-		search = Task {
-			let found = await Place.current()
-			// 調べている間に、別の場所を選んでいた。
-			guard !Task.isCancelled else { return }
-			if let found { change { $0.place = .alert(at: found, leaving: false) } }
-			(search, hasFailed) = (nil, found == nil)
-		}
-	}
-
-	private func stopSearch() {
-		search?.cancel()
-		search = nil
 	}
 }
 

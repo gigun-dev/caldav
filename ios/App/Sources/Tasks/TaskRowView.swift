@@ -49,10 +49,15 @@ struct TaskRowView: View {
 							.disabled(model[title: row.href].allSatisfy(\.isWhitespace))
 					}
 				}
-				if let details = model.editing?.details, isEditing {
+				if isEditing, let details = model.editing?.details {
 					// 回ごとに内容を変えた繰り返しの日時は、ボタンでは変えられないので、文字で出す。
 					if let due = row.due, !details.canEditSchedule { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
-					QuickBar(details: details, change: { model.change(row.href, $0) }, customize: customize).padding(.top, 6).padding(.trailing, -10)
+					QuickBar(details: details, change: { model.change(row.href, $0) }, customize: customize, isLocating: model.isLocating(row.href)) {
+						model.locate(row.href) { await Place.current() }
+					} stopLocating: {
+						model.stopLocating(row.href)
+					}
+						.padding(.top, 6).padding(.trailing, -10)
 				} else {
 					if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
 					if let place = row.place { PlaceTag(alert: place) }

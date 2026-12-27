@@ -676,12 +676,78 @@ private final class Pause: Sendable {
 	}
 
 	@Test func `現在地を調べている間に編集を終えても、分かった場所を付ける`() async throws {
+		let href = list + "a.ics"
 		try await receive("a.ics", "SUMMARY:A")
 		await model.load()
-		model.change(list + "a.ics") { $0.place = .enterCar }
+		let (answers, answer) = AsyncStream.makeStream(of: Place.self)
+		model.focus(.title(href))
+		model.locate(href) {
+			for await place in answers { return place }
+			return nil
+		}
+		model.focus(nil)
+		#expect(model.isLocating(href))
+		answer.yield(station)
+		while model.isLocating(href) { await Task.yield() }
 		await settle()
-		#expect(model.rows[0].place == .enterCar && model.editing == nil)
+		#expect(model.rows[0].place == .alert(at: station, leaving: false))
+
+		model.locate(href) { nil }
+		while model.isLocating(href) { await Task.yield() }
+		#expect(model.hasFailedToLocate)
 	}
+
+	@Test(arguments: [true, false]) func `現在地を調べている間に別の場所を選んだら、現在地で上書きしない`(inDetails: Bool) async throws {
+		let href = list + "a.ics"
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		let (answers, answer) = AsyncStream.makeStream(of: Place.self), (ended, end) = AsyncStream.makeStream(of: Void.self)
+		model.focus(.title(href))
+		model.locate(href) {
+			// 取り消しに応じず、後から答える。
+			let found = await Task.detached { () -> Place? in
+				for await place in answers { return place }
+				return nil
+			}.value
+			end.yield()
+			return found
+		}
+		// 編集を終えて開き直しても、取り消せる。
+		model.focus(nil)
+		if inDetails {
+			let row = model.rows[0]
+			var details = row.details
+			details.place = .enterCar
+			model.save(details, for: row, in: list)
+		} else {
+			model.focus(.title(href))
+			model.stopLocating(href)
+			model.change(href) { $0.place = .enterCar }
+			model.focus(nil)
+		}
+		#expect(!model.isLocating(href))
+		answer.yield(station)
+		for await _ in ended { break }
+		await settle()
+		#expect(model.rows[0].place == .enterCar && !model.hasFailedToLocate)
+	}
+
+	@Test func `続きの画面の保存は、その間に開いた別の行に触れない`() async throws {
+		await model.load()
+		model.addAtEnd()
+		var href = try #require(model.editing).href
+		let row = try #require(model.finishEditing(href))
+		model.startNew()
+		href = try #require(model.editing).href
+		var details = row.details
+		details.title = "新規"
+		model.save(details, for: row, in: list)
+		await settle()
+		#expect(model.editing?.href == href && model.focused == .title(href))
+		#expect(try await titles() == ["新規"])
+	}
+
+	private var station: Place { Place(title: "東京駅", address: "", latitude: 35.68, longitude: 139.77) }
 
 	@Test func `届いた変更を、開いている画面にすぐ出す`() async throws {
 		let running = Task { await model.run() }
