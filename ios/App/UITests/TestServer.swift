@@ -35,9 +35,9 @@ struct TestServer {
 		return found.sorted { $0 < $1 }.map(\.1)
 	}
 
-	/// 題名の項目の全文。
+	/// 題名の項目か予定の全文。
 	func text(of title: String) async throws -> String? {
-		for path in try await paths() {
+		for path in try await paths() + paths(in: calendar) {
 			let text = try await send("GET", path).1
 			if text.contains("SUMMARY:\(title)\r\n") { return text }
 		}

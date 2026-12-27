@@ -24,6 +24,8 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public var snoozes: [Snooze] = []
 	/// 元の `VALARM` の目印(`alarmKey`)。
 	var alarm: String?
+	/// 同じものが 2 つあっても、鳴らすのは 1 度。
+	fileprivate var occasion: [String] { [kind.rawValue, href, start.map { "\($0.timeIntervalSince1970)" } ?? "", triggerID] }
 
 	/// 鳴らす時刻。場所や車で鳴るものは nil。
 	public var date: Date? { if case .time(let date) = trigger { date } else { nil } }
@@ -220,9 +222,9 @@ public actor AlertPlanner {
 		var plan = AlertPlan()
 		let tasks = try await tasks(device: device)
 		plan.openTasks = tasks.mapValues { $0.task.due?.date }
+		let writable = Set(try await store.lists().filter(\.isWritable).map(\.href))
 		if options.tasks {
 			plan.hasPlaces = tasks.values.contains { $0.task.places.keys.contains { $0.place != nil } }
-			let writable = Set(try await store.lists().filter(\.isWritable).map(\.href))
 			plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, canComplete: writable.contains($1.list), now: now, options: options, device: device) }.filter { $0.date.map { $0 > now } ?? true }
 			let isCar = { (alert: PlannedAlert) in alert.trigger == .enterCar || alert.trigger == .leaveCar }
 			(plan.carAlerts, plan.alerts) = (plan.alerts.filter(isCar), plan.alerts.filter { !isCar($0) })
@@ -231,9 +233,10 @@ public actor AlertPlanner {
 			let events = try await library.events(hidden: [], device: device)
 			// 終わりのない繰り返しがあるので、近い所から探す。足りなければ、開かない間も鳴り続けるように 1 年先まで見る。
 			// 同じ通知が 2 つ付いた予定もあるので、重なりを除いてから数える。
-			var found: Set<PlannedAlert> = []
+			var found: [PlannedAlert] = []
 			for days in [30.0, 400] {
-				found = Set(events.flatMap { $0.event.alerts(in: DateInterval(start: now, duration: days * 86400), href: $0.href, list: $0.list, device: device) })
+				var known: Set<[String]> = []
+				found = events.flatMap { $0.event.alerts(in: DateInterval(start: now, duration: days * 86400), href: $0.href, list: $0.list, canSnooze: writable.contains($0.list), device: device) }.filter { known.insert($0.occasion).inserted }
 				if found.count >= limit { break }
 			}
 			plan.alerts += found

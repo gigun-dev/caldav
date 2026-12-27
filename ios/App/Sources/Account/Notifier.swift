@@ -40,9 +40,12 @@ final class Notifier: NSObject {
 	fileprivate static func category(_ snoozes: [Snooze]) -> String { (["task"] + snoozes.map(\.rawValue)).joined(separator: "-") }
 	private static func menu(_ snoozes: [Snooze]) -> UNNotificationCategory {
 		let complete = UNNotificationAction(identifier: completeAction, title: "実行済みにする", icon: .init(systemImageName: "largecircle.fill.circle"))
-		let later = snoozes.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, icon: .init(systemImageName: $0.symbol)) }
-		return UNNotificationCategory(identifier: category(snoozes), actions: [complete] + later, intentIdentifiers: [])
+		return UNNotificationCategory(identifier: category(snoozes), actions: [complete] + snoozes.map(action), intentIdentifiers: [])
 	}
+
+	fileprivate static let eventCategory = "event"
+	private static var eventMenu: UNNotificationCategory { UNNotificationCategory(identifier: eventCategory, actions: [action(.again)], intentIdentifiers: []) }
+	private static func action(_ snooze: Snooze) -> UNNotificationAction { UNNotificationAction(identifier: snooze.rawValue, title: snooze.title, icon: .init(systemImageName: snooze.symbol)) }
 
 	override init() {
 		super.init()
@@ -53,7 +56,7 @@ final class Notifier: NSObject {
 		let center = UNUserNotificationCenter.current()
 		// 起動が終わる前に渡さないと、終了している間に押された通知を受け取れない。
 		center.delegate = self
-		center.setNotificationCategories(Set(Snooze.menus.map(Self.menu)))
+		center.setNotificationCategories(Set(Snooze.menus.map(Self.menu) + [Self.eventMenu]))
 	}
 
 	/// 予約を、今の内容に合わせる。重ねて呼ばれても順に行い、古い内容で上書きしない。
@@ -147,7 +150,7 @@ private extension Snooze {
 	/// 純正と同じ絵。
 	var symbol: String {
 		switch self {
-		case .hour, .afternoon: "clock"
+		case .hour, .afternoon, .again: "clock"
 		case .morning, .tomorrowMorning: "sun.max"
 		case .evening: "moon.stars"
 		case .day, .week: "calendar"
@@ -158,7 +161,7 @@ private extension Snooze {
 private extension PlannedAlert {
 	var request: UNNotificationRequest {
 		let content = UNMutableNotificationContent()
-		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, level == .quiet ? nil : .default, canComplete ? Notifier.category(snoozes) : "", list)
+		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, level == .quiet ? nil : .default, category, list)
 		content.interruptionLevel = switch level {
 		case .quiet: .passive
 		case .usual: .active
@@ -166,6 +169,13 @@ private extension PlannedAlert {
 		}
 		content.userInfo = info
 		return UNNotificationRequest(identifier: id, content: content, trigger: systemTrigger)
+	}
+
+	private var category: String {
+		switch kind {
+		case .task: canComplete ? Notifier.category(snoozes) : ""
+		case .event: snoozes.isEmpty ? "" : Notifier.eventCategory
+		}
 	}
 
 	private var systemTrigger: UNNotificationTrigger? {

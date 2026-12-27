@@ -69,10 +69,30 @@ final class NotificationUITests: XCTestCase {
 		XCTAssert(springboard.buttons["実行済みにする"].exists && springboard.buttons["明日再通知"].exists)
 		XCTAssert(springboard.buttons.matching(NSPredicate(format: "label ENDSWITH ':00にリマインダー通知'")).firstMatch.exists)
 		hour.tap()
+		try await assertSnoozed("Later")
+	}
+
+	func test予定の通知を長押しして再通知を選べる() async throws {
+		try await start()
+		try await server.addEvent("Standup", startsIn: 45)
+		open()
+		app.show(.reminders)
+		try await Task.sleep(for: .seconds(2))
+		XCUIDevice.shared.press(.home)
+		XCTAssert(banner("Standup").waitForExistence(timeout: 60))
+		banner("Standup").press(forDuration: 1.2)
+		let again = springboard.buttons["再通知"].firstMatch
+		XCTAssert(again.waitForExistence(timeout: 5))
+		XCTAssertFalse(springboard.buttons["実行済みにする"].exists)
+		again.tap()
+		try await assertSnoozed("Standup")
+	}
+
+	private func assertSnoozed(_ title: String) async throws {
 		var text = ""
 		for _ in 0 ..< 20 where !text.contains("RELTYPE=SNOOZE") {
 			try await Task.sleep(for: .milliseconds(500))
-			text = try await server.text(of: "Later") ?? ""
+			text = try await server.text(of: title) ?? ""
 		}
 		XCTAssert(text.contains("ACKNOWLEDGED:") && text.contains("RELATED-TO;RELTYPE=SNOOZE:"), text)
 	}

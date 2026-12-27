@@ -3,6 +3,8 @@ import Foundation
 /// 通知の「後で知らせる」。選択肢と時刻は純正に合わせる(docs/modeling/21)。
 public enum Snooze: String, CaseIterable, Sendable {
 	case hour, morning, afternoon, evening, tomorrowMorning, day, week
+	/// 予定の通知で選べる、ただ 1 つのもの。
+	case again
 
 	public var title: String {
 		switch self {
@@ -11,6 +13,7 @@ public enum Snooze: String, CaseIterable, Sendable {
 		case .tomorrowMorning: "明日の\(clock ?? 0):00にリマインダー通知"
 		case .day: "明日再通知"
 		case .week: "来週末に再通知"
+		case .again: "再通知"
 		}
 	}
 
@@ -20,11 +23,11 @@ public enum Snooze: String, CaseIterable, Sendable {
 		case .morning, .tomorrowMorning: 5
 		case .afternoon: 13
 		case .evening: 19
-		case .hour, .day, .week: nil
+		case .hour, .day, .week, .again: nil
 		}
 	}
 
-	/// `choices` が返しうる組と、選べないときの空の組。
+	/// リマインダーの通知で、`choices` が返しうる組と、選べないときの空の組。
 	public static let menus: [[Snooze]] = {
 		let clocks: [[Snooze]] = [[], [.morning], [.afternoon], [.evening], [.tomorrowMorning]]
 		let usual = clocks.map { [.hour] + $0 + [.day] }
@@ -43,8 +46,13 @@ public enum Snooze: String, CaseIterable, Sendable {
 		return [(Snooze.morning, 5), (.afternoon, 13), (.evening, 19)].first { $1 * 60 - minutes >= 80 }?.0 ?? .tomorrowMorning
 	}
 
-	/// 知らせ直す時刻。
+	/// 知らせ直す時刻。`due` は、予定ならその回の始まり。
 	func date(now: Date, due: Due?, device: TimeZone) -> Date {
+		// 純正と同じく 9 分後。始まりを過ぎてしまうなら、始まる時刻にする。
+		if self == .again {
+			let later = now.addingTimeInterval(540)
+			return due.map { $0.date > now ? min($0.date, later) : later } ?? later
+		}
 		// 純正は押したときに選び直すので、「13:00」を 12 時に押すと 19 時に鳴る。書いてある時刻に鳴らす。
 		if let clock { return Calendar.gregorian(device).nextDate(after: now, matching: DateComponents(hour: clock, minute: 0, second: 0), matchingPolicy: .nextTime) ?? now.addingTimeInterval(3600) }
 		guard self != .hour else { return now.addingTimeInterval(3600) }
@@ -60,6 +68,7 @@ extension [TaskDocument.Line] {
 	var alarmID: String? { first { $0.name == "UID" }?.value }
 	/// 通知から元の `VALARM` を探すための目印。番号がなければ中身で見分ける。番号のない通知が 2 つあるとき、まだ鳴っていない方を止めないため。
 	var alarmKey: String { alarmID ?? filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") }
+	var isAbsolute: Bool { first { $0.name == "TRIGGER" }.map { !$0.value.uppercased().contains("P") } ?? false }
 	/// 後で知らせるために足した通知(RFC 9074 §7)なら、元の通知の番号。
 	var snoozedID: String? { first(where: \.isSnooze)?.value }
 }
