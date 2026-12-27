@@ -396,6 +396,12 @@ final class TasksUITests: XCTestCase {
 		app.swipeUp()
 		XCTAssert(app.buttons["自宅"].firstMatch.isSelected)
 		attach("自宅")
+		// 「カスタム」を見て戻っても、印は位置で決まる。
+		app.buttons["カスタム"].firstMatch.tap()
+		XCTAssert(app.navigationBars["場所"].waitForExistence(timeout: 5))
+		app.navigationBars["場所"].buttons.firstMatch.tap()
+		XCTAssert(app.buttons["自宅"].firstMatch.waitForExistence(timeout: 5))
+		XCTAssert(app.buttons["自宅"].firstMatch.isSelected)
 	}
 
 	func test乗車時と降車時を選べて用意のしかたを出す() async throws {

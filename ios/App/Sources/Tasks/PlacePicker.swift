@@ -71,6 +71,8 @@ struct PlacePicker: View {
 		.searchable(text: $query, isPresented: $isSearching, prompt: "検索または住所を入力")
 		.onChange(of: query) { suggestions.search(query) }
 		.task(id: pending) { await resolve() }
+		// 登録の画面へ進むと調べるのは止まるが、値が残っていると、戻ったときに調べ直して場所を置き換える。
+		.onDisappear { pending = nil }
 		.alert("場所が分かりませんでした", isPresented: $hasFailed) {} message: { Text("通信と位置情報の許可を確かめて、もう一度試してください。") }
 		.navigationTitle(registering?.name ?? "場所")
 		.navigationBarTitleDisplayMode(.inline)

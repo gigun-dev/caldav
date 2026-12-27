@@ -30,8 +30,11 @@ struct PlaceFields: View {
 
 	private var problem: LocationAccess.Problem? { isOn && (alert == nil || alert?.place != nil || source == .current) ? session.notifier.location.problem : nil }
 
-	/// 開いたときの場所は、どのボタンで選んだものか分からない。登録した場所なら、そのボタンに印を付ける。
-	private var selected: Source? { source ?? known.kind(of: alert?.place).map(Source.known) }
+	/// 開いたときの場所と「カスタム」で選んだ場所は、登録した場所と同じ位置なら、そのボタンに印を付ける。
+	private var selected: Source? {
+		if let source, source != .custom { return source }
+		return known.kind(of: alert?.place).map(Source.known) ?? source
+	}
 
 	/// 一度も呼ばれていなければ、まだ用意していないとみなす。
 	private var needsAutomation: Bool { isOn && (alert == .enterCar && !hasEnteredCar || alert == .leaveCar && !hasLeftCar) }
