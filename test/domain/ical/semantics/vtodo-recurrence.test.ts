@@ -353,11 +353,12 @@ describe("advanceMasterToNextOccurrence", () => {
 		test("後で知らせる通知(RFC 9074 §7)は、次の回にも控えにも残さない", () => {
 			const master = vtodo("DTSTART;TZID=Asia/Tokyo:20260713T010000", "DUE;TZID=Asia/Tokyo:20260713T010000",
 				"RRULE:FREQ=DAILY", "BEGIN:VALARM", "ACTION:DISPLAY", "UID:o", "TRIGGER;VALUE=DATE-TIME:20260712T160000Z", "ACKNOWLEDGED:20260712T160100Z", "END:VALARM",
+				"BEGIN:VALARM", "ACTION:DISPLAY", "UID:r", "TRIGGER:-PT15M", "ACKNOWLEDGED:20260712T160100Z", "END:VALARM",
 				"BEGIN:VALARM", "ACTION:DISPLAY", "UID:s", "RELATED-TO;RELTYPE=SNOOZE:o", "TRIGGER;VALUE=DATE-TIME:20260712T170000Z", "END:VALARM");
 			const triggers = (c: Component) => VTodo.fromComponent(c).alarms().map((_, i) => triggerValue(c, i));
-			expect(triggers(advanced(master, "2026-07-12T16:30:00Z"))).toEqual(["20260713T160000Z"]);
+			expect(triggers(advanced(master, "2026-07-12T16:30:00Z"))).toEqual(["20260713T160000Z", "-PT15M"]);
 			expect(serialize(advanced(master, "2026-07-12T16:30:00Z"))).not.toContain("ACKNOWLEDGED");
-			expect(triggers(buildCompletionSnapshot(master, { uid: "r", nextAlarmUid: () => "n" }, NOW))).toEqual(["20260712T160000Z"]);
+			expect(triggers(buildCompletionSnapshot(master, { uid: "r", nextAlarmUid: () => "n" }, NOW))).toEqual(["20260712T160000Z", "-PT15M"]);
 		});
 
 		test("期限切れで回を飛ばすと、絶対トリガーは飛ばした分もまとめて動く", () => {

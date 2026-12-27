@@ -352,12 +352,15 @@ export function applyReopen(vtodo: Component): Component {
 // 自作クライアント(ios の Snooze.swift)も同じ。期日が同じ値で書き直されただけなら、約束は残す。
 export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): Component {
 	if (shiftMs === 0) return vtodo;
-	const components = removeSnoozeAlarms(vtodo).components.map((c) => {
-		if (c.name !== "VALARM") return c;
-		if (firstProp(c, "X-APPLE-PROXIMITY") !== undefined) return c; // 位置アラーム: 前進しない
+	const components = removeSnoozeAlarms(vtodo).components.map((alarm) => {
+		if (alarm.name !== "VALARM") return alarm;
+		if (firstProp(alarm, "X-APPLE-PROXIMITY") !== undefined) return alarm; // 位置アラーム: 前進しない
 		// ACTION:NONE は「通知なし」の印で、日時は飾り。純正も自作クライアント(Recurrence.swift)も動かさない。
-		if (firstProp(c, "ACTION")?.value.toUpperCase() === "NONE") return c;
+		if (firstProp(alarm, "ACTION")?.value.toUpperCase() === "NONE") return alarm;
 
+		// 前の時刻での「確認済み」を残すと、期日を早めたときに、クライアントが止めた通知とみなして鳴らさない。
+		// 相対トリガーも、期日と一緒に鳴る時刻が動くので同じ。
+		const c = removeProperty(alarm, "ACKNOWLEDGED");
 		const triggerProp = firstProp(c, "TRIGGER");
 		if (triggerProp === undefined) return c; // TRIGGER 必須違反(壊れたデータ)。validate() 側の仕事。
 
@@ -369,8 +372,7 @@ export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): C
 
 		const newEpoch = toEpochMillis(triggerValue) + shiftMs;
 		const newTrigger = { ...triggerValue, ...epochToUtcFields(newEpoch) };
-		// 前の時刻での「確認済み」を残すと、期日を早めたときに、クライアントが止めた通知とみなして鳴らさない。
-		return upsertProperty(removeProperty(c, "ACKNOWLEDGED"), "TRIGGER", formatCalDateTime(newTrigger), triggerProp.parameters);
+		return upsertProperty(c, "TRIGGER", formatCalDateTime(newTrigger), triggerProp.parameters);
 	});
 	return { ...vtodo, components };
 }

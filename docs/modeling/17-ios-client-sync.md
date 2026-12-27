@@ -108,7 +108,7 @@ PUT の応答に ETag がなければ、サーバーが内容を変えた可能�
 | メモ | `DESCRIPTION` | 同じ |
 | 場所 | `LOCATION`、`GEO`、`X-APPLE-STRUCTURED-LOCATION` | 同じ。名前と地図の位置が食い違わないよう、組のまま採る |
 | 日時 | `DTSTART`、`DTEND`、`DUE`、`DURATION`、繰り返しの項目、カレンダー用の別の日付、時刻の通知(`VALARM`。`ACKNOWLEDGED` と、後で知らせる通知は比べない) | 同じ。混ぜると矛盾するので、組のまま採る |
-| 通知を後にしたこと | `ACKNOWLEDGED` と、後で知らせる `VALARM`([21 の 4 節](21-ios-client-notifications.md)) | 端末の値を採る。知らせない。どちらかが日時も変えていたら、日時を変えた方の通知にする |
+| 通知を後にしたこと | `ACKNOWLEDGED` と、後で知らせる `VALARM`([21 の 4 節](21-ios-client-notifications.md)) | 通知 1 件ごとに比べ、端末の値を採る。知らせない。どちらかが日時も変えていたら、日時を変えた方の通知にする |
 | 場所の通知 | `X-APPLE-PROXIMITY` か `PROXIMITY` のある `VALARM` | 同じ。期日とは無関係に鳴るので、日時とは分ける |
 | URL | `URL` | 同じ |
 | 完了 | `STATUS`、`COMPLETED`、`PERCENT-COMPLETE` | 端末の値を採る。知らせない |
