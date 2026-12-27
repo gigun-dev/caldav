@@ -582,6 +582,58 @@ private final class Pause: Sendable {
 		#expect(try await store.pendingHrefs(in: list).isEmpty)
 	}
 
+	@Test func `行のボタンで変えた日時は、題名と一緒に確定し、途中で終了しても残る`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		let a = list + "a.ics"
+		model.focus(.title(a))
+		model.change(a) { $0.due = Due(day: now) }
+		model.change(a) { $0.rule = RepeatRule(.weekly) }
+		try type("B")
+		#expect(model.editing?.details.due == Due(day: now) && model.focused == .title(a))
+		await model.waitUntilSaved()
+		#expect(try await store.draft(in: list) == model.editing)
+		model.focus(nil)
+		#expect(model.rows[0].due == Due(day: now) && model.rows[0].rule == RepeatRule(.weekly) && model.rows[0].title == "B")
+		await settle()
+		#expect(try await store.rows(in: list) == model.rows)
+	}
+
+	@Test func `ボタンができる前の下書きも読める`() throws {
+		let old = #"{"href":"/a.ics","list":"/","title":"A","notes":""}"#
+		#expect(try JSONDecoder().decode(Draft.self, from: Data(old.utf8)).title == "A")
+	}
+
+	@Test func `題名のない新しい行は日付を選んでも捨て、続きの画面で保存すれば残す`() async throws {
+		await model.load()
+		model.addAtEnd()
+		var href = try #require(model.editing).href
+		model.change(href) { $0.due = Due(day: now) }
+		model.focus(nil)
+		await settle()
+		#expect(model.rows.isEmpty)
+		#expect(try await titles().isEmpty)
+
+		model.addAtEnd()
+		href = try #require(model.editing).href
+		model.change(href) { $0.due = Due(day: now) }
+		let row = try #require(model.finishEditing(href))
+		#expect(model.rows.isEmpty && row.due == Due(day: now))
+		var details = row.details
+		details.title = "新規"
+		model.save(details, for: row, in: list)
+		await settle()
+		#expect(model.rows.map(\.title) == ["新規"] && model.rows[0].due == Due(day: now))
+	}
+
+	@Test func `現在地を調べている間に編集を終えても、分かった場所を付ける`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.change(list + "a.ics") { $0.place = .enterCar }
+		await settle()
+		#expect(model.rows[0].place == .enterCar && model.editing == nil)
+	}
+
 	@Test func `届いた変更を、開いている画面にすぐ出す`() async throws {
 		let running = Task { await model.run() }
 		while !model.isLoaded { await Task.yield() }
