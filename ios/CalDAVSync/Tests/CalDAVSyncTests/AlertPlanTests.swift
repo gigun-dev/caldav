@@ -24,7 +24,7 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 	@Test func `リマインダーは期日の時刻に鳴り、メモも出す`() async throws {
 		let found = try await plan(tasks: [ics("a", timed + ["DESCRIPTION:memo"] + alarm("TRIGGER;VALUE=DATE-TIME:20261228T080000Z"))])
 		let alert = try #require(found.alerts.first)
-		#expect(found.alerts.count == 1 && alert.date == at("20261228T170000") && alert.title == "A" && alert.body == "memo" && alert.kind == .task && alert.list == list)
+		#expect(found.alerts.count == 1 && alert.date == at("20261228T170000") && alert.title == "A" && alert.body == "今日 17:00\nmemo" && alert.kind == .task && alert.list == list)
 		#expect(alert.start == at("20261228T170000"))
 	}
 
@@ -65,7 +65,7 @@ private func dates(_ plan: AlertPlan) -> [Date] { plan.alerts.compactMap(\.date)
 		let station = Place(title: "駅", latitude: 35.5, longitude: 139.5, radius: 150)
 		let found = try await plan(tasks: [ics("a", timed + ["DESCRIPTION:memo"] + alarm("TRIGGER:PT0S") + place("ARRIVE")), ics("b", ["SUMMARY:B"] + place("DEPART"))])
 		#expect(Set(found.alerts.map(\.trigger)) == [.arrive(station), .leave(station), .time(at("20261228T170000"))])
-		#expect(Set(found.alerts.map(\.body)) == ["到着: 駅\nmemo", "出発: 駅", "memo"])
+		#expect(Set(found.alerts.map(\.body)) == ["到着: 駅\nmemo", "出発: 駅", "今日 17:00\nmemo"])
 		#expect(try await plan(tasks: [ics("a", place("ARRIVE"))], options: .init(tasks: false)).alerts.isEmpty)
 		#expect(try await plan(tasks: [ics("a", ["STATUS:COMPLETED"] + place("ARRIVE")), ics("c", place("ARRIVE").map { $0.replacing("DISPLAY", with: "NONE") })]).alerts.isEmpty)
 		#expect(try await plan(tasks: [ics("a", place("ARRIVE") + place("ARRIVE") + place("DEPART"))]).alerts.count == 2)
