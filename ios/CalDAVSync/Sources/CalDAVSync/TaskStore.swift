@@ -423,12 +423,19 @@ public actor TaskStore {
 		try complete(href, now: now)
 	}
 
-	/// 通知を後で知らせ直す。その間に終わったか期日が変わっていたら、何もしない。書けないリストでも同じ。
+	/// 通知を後で知らせ直す。その間に終わったか、期日か始まりが変わっていたら、何もしない。書けないリストでも同じ。
 	public func snooze(_ target: AlertTarget, _ choice: Snooze, now: Date, device: TimeZone = .current) throws {
 		try db.transaction {
-			guard var document = try open(target.href, if: { $0.anyDue(device)?.date == target.start }), var item = try item(target.href) else { return }
-			document.snooze(alarm: target.alarm, until: choice.date(now: now, due: document.anyDue(device), device: device), now: now)
-			item.current = document.text
+			guard var item = try item(target.href), try isWritable(item.list), let text = item.current else { return }
+			switch target.kind {
+			case .task:
+				guard var document = try open(target.href, if: { $0.anyDue(device)?.date == target.start }) else { return }
+				document.snooze(alarm: target.alarm, until: choice.date(now: now, due: document.anyDue(device), device: device), now: now)
+				item.current = document.text
+			case .event:
+				guard let new = snoozing(text, target, choice, now: now, device: device) else { return }
+				item.current = new
+			}
 			try save(item)
 		}
 	}
@@ -439,9 +446,11 @@ public actor TaskStore {
 		try complete(href, now: now)
 	}
 
+	private func isWritable(_ list: String) throws -> Bool { try lists().first { $0.href == list }?.isWritable == true }
+
 	/// 書き込めるリストの、まだ終わっていない項目。
 	private func open(_ href: String, if isSame: (TaskDocument) -> Bool) throws -> TaskDocument? {
-		guard let item = try item(href), let text = item.current, try lists().first(where: { $0.href == item.list })?.isWritable == true else { return nil }
+		guard let item = try item(href), let text = item.current, try isWritable(item.list) else { return nil }
 		let document = TaskDocument(text)
 		return !document.isClosed && isSame(document) ? document : nil
 	}

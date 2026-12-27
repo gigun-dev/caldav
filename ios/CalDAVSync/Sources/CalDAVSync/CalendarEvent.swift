@@ -142,12 +142,12 @@ struct CalendarEvent: Sendable {
 	}
 
 	/// `span` の間に鳴らす通知。始まった瞬間は含まない。
-	func alerts(in span: DateInterval, href: String, list: String, device: TimeZone) -> [PlannedAlert] {
+	func alerts(in span: DateInterval, href: String, list: String, canSnooze: Bool, device: TimeZone) -> [PlannedAlert] {
 		func alerts(_ version: Version, _ alarms: [Alarm], start: Date) -> [PlannedAlert] {
 			guard !version.isCancelled else { return [] }
-			return alarms.compactMap { $0.date(start: start, end: version.end(from: start), calendar: .gregorian(version.start.timeZone)) }.filter { $0 > span.start && $0 <= span.end }.map { date in
+			return alarms.compactMap { alarm in alarm.date(start: start, end: version.end(from: start), calendar: .gregorian(version.start.timeZone)).map { ($0, alarm.key) } }.filter { $0.0 > span.start && $0.0 <= span.end }.map { date, key in
 				let first = Due(date: start, hasTime: version.start.hasTime, timeZone: device), when = first.text(now: date, device: device)
-				return PlannedAlert(kind: .event, href: href, list: list, title: version.title.isEmpty ? "予定" : version.title, body: [when, version.location].filter { !$0.isEmpty }.joined(separator: "\n"), trigger: .time(date), start: start, day: first.day)
+				return PlannedAlert(kind: .event, href: href, list: list, title: version.title.isEmpty ? "予定" : version.title, body: [when, version.location].filter { !$0.isEmpty }.joined(separator: "\n"), trigger: .time(date), start: start, day: first.day, snoozes: canSnooze ? [.again] : [], alarm: key)
 			}
 		}
 		var found = changed.values.flatMap { alerts($0, $0.alarms, start: $0.start.date) }

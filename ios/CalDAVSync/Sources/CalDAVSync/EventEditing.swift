@@ -125,6 +125,15 @@ public struct EventDraft: Sendable, Identifiable {
 	}
 }
 
+/// 知らせた回の通知を後にした内容。その回がもうなければ nil。
+func snoozing(_ text: String, _ target: AlertTarget, _ choice: Snooze, now: Date, device: TimeZone) -> String? {
+	guard let start = target.start, let event = CalendarEvent(text, device: device),
+		let shown = event.occurrences(in: DateInterval(start: start, duration: 1), href: target.href, list: target.list).first(where: { $0.start == start }) else { return nil }
+	var parts = EventParts(text, device: device)
+	parts.snooze(shown.key, isRecurring: event.isRecurring, alarm: target.alarm, until: choice.date(now: now, due: Due(date: start, hasTime: true, timeZone: device), device: device), now: now)
+	return parts.text
+}
+
 /// 1 つの資源を、予定の部品ごとに分けたもの。回ごとの変更は、同じ資源の別の部品になる(RFC 5545 §3.8.4.4)。
 private struct EventParts {
 	typealias Line = TaskDocument.Line
@@ -209,15 +218,34 @@ private struct EventParts {
 
 	mutating func changeOne(_ key: Date, to new: EventDetails, from old: EventDetails, now: Date) {
 		if let index = index(of: key) { events[index].apply(new, from: old, now: now); return }
-		guard let master, let id = line("RECURRENCE-ID", at: key) else { return }
+		guard var event = detached(key) else { return }
+		event.renewAlarmIDs()
+		event.apply(new, from: old, now: now)
+		events.append(event)
+	}
+
+	/// 元の予定から、`key` の回だけを写したもの。
+	private func detached(_ key: Date) -> TaskDocument? {
+		guard let master, let id = line("RECURRENCE-ID", at: key) else { return nil }
 		var one = self
 		one.start(at: key)
 		var event = one.events[master]
 		event.replace(["RRULE", "RDATE", "EXDATE", "EXRULE"], with: [])
 		event.replace(["RECURRENCE-ID"], with: [id])
-		event.renewAlarmIDs()
-		event.apply(new, from: old, now: now)
-		events.append(event)
+		return event
+	}
+
+	/// 通知を後にする。純正と同じく、繰り返しならその回だけを別にする。元の予定に足すと、ほかの回の通知と見分けられない。
+	mutating func snooze(_ key: Date, isRecurring: Bool, alarm: String?, until date: Date, now: Date) {
+		var target = index(of: key)
+		if target == nil, let master, isRecurring, var event = detached(key) {
+			// 日時で決めた通知は、元の予定で 1 度だけ鳴る。鳴ったもの以外を写すと、2 度鳴る。
+			event.setAlarms(events[master].alarms.filter { $0.alarmKey == alarm || !$0.isAbsolute })
+			target = events.count
+			events.append(event)
+		}
+		guard let target = target ?? master else { return }
+		events[target].snooze(alarm: alarm, until: date, now: now)
 	}
 
 	mutating func removeOne(_ key: Date, now: Date) {

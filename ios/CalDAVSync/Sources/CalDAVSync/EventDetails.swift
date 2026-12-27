@@ -188,11 +188,15 @@ extension TaskDocument {
 		let keepsDuration = old.1 == nil && !taskLines(["DURATION"]).isEmpty && before?.hasTime == start.hasTime && end.timeZone == start.timeZone
 			&& components("VEVENT").first.flatMap { CalendarEvent.Version($0, device: start.timeZone) }?.end(from: start.date) == last.date
 		if !keepsDuration { replace(["DTEND", "DURATION"], with: [last.line("DTEND", like: old.1 ?? old.0)]) }
-		if let before, before.date != start.date { shiftAlarms(by: start.date.timeIntervalSince(before.date)) }
+		if let before, before.date != start.date {
+			removeSnoozes()
+			shiftAlarms(by: start.date.timeIntervalSince(before.date))
+		}
 	}
 
 	/// 画面で扱えない通知(場所、メール、終わりから数えるもの)には触らない。
 	private mutating func setAlerts(_ new: [EventAlert]) {
+		let before = self
 		var wanted = new
 		var kept = alarms.filter { alarm in
 			guard let alert = EventAlert(alarm) else { return new.isEmpty || !alarm.contains { $0.logical.uppercased() == "ACTION:NONE" } }
@@ -202,6 +206,7 @@ extension TaskDocument {
 		}
 		kept += wanted.map(\.alarm)
 		setAlarms(kept)
+		removeOrphanSnoozes(from: [before])
 	}
 }
 

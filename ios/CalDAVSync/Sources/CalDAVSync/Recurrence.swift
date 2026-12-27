@@ -54,9 +54,10 @@ extension TaskDocument {
 
 	/// 写した項目の通知に、元と違う番号を付ける。
 	mutating func renewAlarmIDs() {
+		let ids = Dictionary(alarms.compactMap(\.alarmID).map { ($0, UUID().uuidString) }) { first, _ in first }
 		setAlarms(alarms.map { alarm in
-			let id = UUID().uuidString
-			return alarm.map { ["UID", "X-WR-ALARMUID"].contains($0.name) ? $0.replacingValue(id) : $0 }
+			let id = alarm.alarmID.flatMap { ids[$0] } ?? UUID().uuidString
+			return alarm.map { ["UID", "X-WR-ALARMUID"].contains($0.name) ? $0.replacingValue(id) : $0.isSnooze ? $0.replacingValue(ids[$0.value] ?? $0.value) : $0 }
 		})
 	}
 
