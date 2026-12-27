@@ -50,7 +50,7 @@ struct KnownPlacesView: View {
 						PlacePicker(alert: Binding { known[kind].map(PlaceAlert.arrive) } set: { known[kind] = $0?.place.map(kind.place) }, registering: kind)
 					} label: {
 						HStack(spacing: 12) {
-							Image(systemName: kind.image).foregroundStyle(.white).frame(width: 32, height: 32).background(kind.color, in: .circle).accessibilityHidden(true)
+							Image(systemName: kind.image).font(.footnote).foregroundStyle(.white).frame(width: 32, height: 32).background(kind.color, in: .circle).accessibilityHidden(true)
 							VStack(alignment: .leading, spacing: 2) {
 								Text(kind.name)
 								Text(known[kind]?.addressLine ?? "未登録").font(.caption).foregroundStyle(.secondary)
