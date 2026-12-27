@@ -112,7 +112,7 @@ extension TaskDocument {
 	/// 純正と同じく、変えたら新しい通知にする。同じ番号のままだと、他の端末が変更に気づかないことがある。
 	mutating func setPlaceAlert(_ alert: PlaceAlert?) {
 		// 同じ通知は重なっていることがあるので、まとめて替える。別の場所のものは残す。
-		let old = placeAlert
+		let old = placeAlert, before = self
 		var new = alarms.filter { $0.placeAlert == nil || $0.placeAlert != old }
 		if let alert {
 			let id = UUID().uuidString
@@ -128,6 +128,6 @@ extension TaskDocument {
 			new.insert(head.map { Line($0) } + (alert.place.map { [$0.line] } ?? []) + ["X-WR-ALARMUID:\(id)", "END:VALARM"].map { Line($0) }, at: 0)
 		}
 		setAlarms(new)
-		removeOrphanSnoozes()
+		removeOrphanSnoozes(from: [before])
 	}
 }
