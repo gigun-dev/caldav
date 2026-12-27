@@ -21,16 +21,20 @@ final class Session {
 	private var settings: URL { folder.appending(path: "account.json") }
 
 	init() {
-		notifier.complete = { [weak self] target in
-			// 通知を押しただけで起動したときは、まだ画面がない。
-			self?.open()
-			guard let self, case .ready(let account) = state else { return }
-			try? await account.store.complete(target.href, due: target.start, now: .now)
-			await account.updateWidgets()
-			await notifier.refresh(account.planner, mayAsk: false)
-			await account.sync()
-			await account.updateWidgets()
-		}
+		notifier.complete = { [weak self] target in await self?.answer { try await $0.complete(target.href, due: target.start, now: .now) } }
+		notifier.snooze = { [weak self] target, choice in await self?.answer { try await $0.snooze(target, choice, now: .now) } }
+	}
+
+	/// 通知の選択肢が押されたとき。
+	private func answer(_ change: (TaskStore) async throws -> Void) async {
+		// 通知を押しただけで起動したときは、まだ画面がない。
+		open()
+		guard case .ready(let account) = state else { return }
+		try? await change(account.store)
+		await account.updateWidgets()
+		await notifier.refresh(account.planner, mayAsk: false)
+		await account.sync()
+		await account.updateWidgets()
 	}
 
 	/// ウィジェットの丸が押されたとき。ウィジェットは、この処理が終わるまで描き直されない。通信は終わった後に続ける。

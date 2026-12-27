@@ -26,6 +26,7 @@ extension TaskDocument {
 			let nextDue = calendar.date(byAdding: calendar.dateComponents(units, from: start.date, to: due.date), to: next)
 		else { markCompleted(now); return nil }
 
+		removeSnoozes()
 		var record = self
 		if case .count(let count) = rule.end {
 			rule.end = .count(count - 1)

@@ -28,13 +28,21 @@ final class Notifier: NSObject {
 	}
 	/// 「実行済みにする」が押された。
 	@ObservationIgnored var complete: (AlertTarget) async -> Void = { _ in }
+	/// 「1時間後にリマインダー」などが押された。
+	@ObservationIgnored var snooze: (AlertTarget, Snooze) async -> Void = { _, _ in }
 
 	@ObservationIgnored private var last: Task<Void, Never>?
 	/// アカウントを消した後の保存先。残った処理が後から呼んでも、もう予約しない。
 	@ObservationIgnored private var retired: AlertPlanner?
 	@ObservationIgnored private var planner: AlertPlanner?
-	fileprivate static let category = "task"
 	private static let completeAction = "complete"
+	/// 選択肢は、通知ごとではなく、名前を付けた組で前もって渡す決まり。
+	fileprivate static func category(_ snoozes: [Snooze]) -> String { (["task"] + snoozes.map(\.rawValue)).joined(separator: "-") }
+	private static func menu(_ snoozes: [Snooze]) -> UNNotificationCategory {
+		let complete = UNNotificationAction(identifier: completeAction, title: "実行済みにする", icon: .init(systemImageName: "largecircle.fill.circle"))
+		let later = snoozes.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, icon: .init(systemImageName: $0.symbol)) }
+		return UNNotificationCategory(identifier: category(snoozes), actions: [complete] + later, intentIdentifiers: [])
+	}
 
 	override init() {
 		super.init()
@@ -45,9 +53,7 @@ final class Notifier: NSObject {
 		let center = UNUserNotificationCenter.current()
 		// 起動が終わる前に渡さないと、終了している間に押された通知を受け取れない。
 		center.delegate = self
-		center.setNotificationCategories([
-			UNNotificationCategory(identifier: Self.category, actions: [UNNotificationAction(identifier: Self.completeAction, title: "実行済みにする")], intentIdentifiers: []),
-		])
+		center.setNotificationCategories(Set(Snooze.menus.map(Self.menu)))
 	}
 
 	/// 予約を、今の内容に合わせる。重ねて呼ばれても順に行い、古い内容で上書きしない。
@@ -130,9 +136,21 @@ extension Notifier: UNUserNotificationCenterDelegate {
 		let target = AlertTarget(response.notification.request.content.userInfo), action = response.actionIdentifier
 		Task { @MainActor in
 			if let target {
-				if action == Self.completeAction { await complete(target) } else if action == UNNotificationDefaultActionIdentifier { opened = target }
+				if let choice = Snooze(rawValue: action) { await snooze(target, choice) } else if action == Self.completeAction { await complete(target) } else if action == UNNotificationDefaultActionIdentifier { opened = target }
 			}
 			completionHandler()
+		}
+	}
+}
+
+private extension Snooze {
+	/// 純正と同じ絵。
+	var symbol: String {
+		switch self {
+		case .hour, .afternoon: "clock"
+		case .morning, .tomorrowMorning: "sun.max"
+		case .evening: "moon.stars"
+		case .day, .week: "calendar"
 		}
 	}
 }
@@ -140,7 +158,7 @@ extension Notifier: UNUserNotificationCenterDelegate {
 private extension PlannedAlert {
 	var request: UNNotificationRequest {
 		let content = UNMutableNotificationContent()
-		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, level == .quiet ? nil : .default, canComplete ? Notifier.category : "", list)
+		(content.title, content.body, content.sound, content.categoryIdentifier, content.threadIdentifier) = (title, body, level == .quiet ? nil : .default, canComplete ? Notifier.category(snoozes) : "", list)
 		content.interruptionLevel = switch level {
 		case .quiet: .passive
 		case .usual: .active

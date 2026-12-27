@@ -224,6 +224,10 @@ public struct TaskDocument: Sendable {
 			default: break
 			}
 		}
+		// 後で知らせる通知が、写した側の元の通知を指すようにする。
+		for i in lines.indices where lines[i].name == "RELATED-TO" {
+			if let id = alarmIDs[lines[i].value] { lines[i] = lines[i].replacingValue(id) }
+		}
 	}
 
 	// MARK: 時間帯

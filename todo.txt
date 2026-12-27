@@ -38,6 +38,7 @@
 (C) 2026-12-24 並び順の値がないタスクを MCP の一覧で末尾に置く扱いを、純正と同じ作成日時の位置に揃えるか決める +todo see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0075
 (B) 2026-12-24 ios/ だけの変更で本番が再配備されないよう Workers Builds の監視対象を決める +ios-client @user see:docs/modeling/17-ios-client-sync.md by:claude id:0078
 (D) 2026-12-25 外付けキーボードの Return で、変換中の文字が消え、メモでは改行できないのを直す(入力欄を UITextView に替える案) +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0082
-(C) 2026-12-27 通知を長押しして後で知らせる(1時間後・13:00・明日)を選べるようにする +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0098
 (D) 2026-12-27 場所の通知の「自宅」を、アプリで一度登録して選べるようにする +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0099
 (D) 2026-12-27 編集中の行に純正と同じ日付・場所のボタンを出す +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0100
+2026-12-27 予定の通知でも後で知らせる時刻を選べるようにする(純正の条件は CALNSnoozeCategory) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0105
+2026-12-27 リマインダーの通知に、純正と同じく期日をいつも出す(今は期日と違う時刻に鳴るときだけ) +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0106

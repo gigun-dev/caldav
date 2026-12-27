@@ -20,12 +20,16 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public let day: String?
 	/// 通知から完了にできる。
 	public var canComplete = false
+	/// 長押しで選べる「後で知らせる」。
+	public var snoozes: [Snooze] = []
+	/// 元の `VALARM` の番号。
+	var alarm: String?
 
 	/// 鳴らす時刻。場所や車で鳴るものは nil。
 	public var date: Date? { if case .time(let date) = trigger { date } else { nil } }
 
 	/// 中身が変われば変わる。予約済みのものと比べるだけで、足すものと消すものが決まる。
-	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", triggerID, level.rawValue, title, body, canComplete ? "" : "読み取り専用"].joined(separator: "\n") }
+	public var id: String { [kind.rawValue, href, start.map { "\(Int($0.timeIntervalSince1970))" } ?? "", triggerID, level.rawValue, title, body, canComplete ? "" : "読み取り専用", snoozes.map(\.rawValue).joined(separator: ","), alarm ?? ""].joined(separator: "\n") }
 
 	private var triggerID: String {
 		func id(_ name: String, _ place: Place) -> String { "\(name) \(place.latitude),\(place.longitude),\(place.radius)" }
@@ -42,6 +46,7 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public var info: [String: Any] {
 		var info: [String: Any] = ["kind": kind.rawValue, "href": href, "list": list]
 		if let day { info["day"] = day } else if let start { info["start"] = start.timeIntervalSinceReferenceDate }
+		info["alarm"] = alarm
 		return info
 	}
 }
@@ -49,6 +54,7 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 /// 押された通知が指すもの。
 public struct AlertTarget: Equatable, Sendable {
 	public let kind: PlannedAlert.Kind, href: String, list: String, start: Date?
+	var alarm: String?
 
 	/// リストだけを開くとき。
 	public init(list: String) { (kind, href, self.list, start) = (.task, "", list, nil) }
@@ -67,7 +73,7 @@ public struct AlertTarget: Equatable, Sendable {
 
 	public init?(_ info: [AnyHashable: Any], device: TimeZone = .current) {
 		guard let kind = (info["kind"] as? String).flatMap(PlannedAlert.Kind.init), let href = info["href"] as? String, let list = info["list"] as? String else { return nil }
-		(self.kind, self.href, self.list) = (kind, href, list)
+		(self.kind, self.href, self.list, alarm) = (kind, href, list, info["alarm"] as? String)
 		if let day = info["day"] as? String { start = Calendar.gregorian(device).date(iCalendar: day) } else { start = (info["start"] as? Double).map(Date.init(timeIntervalSinceReferenceDate:)) }
 	}
 }
@@ -95,6 +101,7 @@ struct Alarm: Sendable {
 	private enum Trigger { case at(Date), after(days: Int, seconds: Int, fromEnd: Bool) }
 	private let trigger: Trigger
 	private let acknowledged: Date?
+	let id: String?
 
 	init?(_ lines: [TaskDocument.Line], device: TimeZone) {
 		func line(_ name: String) -> TaskDocument.Line? { lines.first { $0.name == name } }
@@ -107,6 +114,7 @@ struct Alarm: Sendable {
 			guard let date = Due(trigger, device: device)?.date else { return nil }
 			self.trigger = .at(date)
 		}
+		id = lines.alarmID
 		acknowledged = line("ACKNOWLEDGED").flatMap { Due($0, device: device)?.date }
 	}
 
@@ -136,7 +144,7 @@ struct Alarm: Sendable {
 
 /// リマインダー 1 件の通知。
 private struct TaskAlerts {
-	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], places: Set<PlaceAlert>
+	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], places: [PlaceAlert: String?]
 
 	/// 終わったものは nil。
 	init?(_ document: TaskDocument, device: TimeZone) {
@@ -150,30 +158,35 @@ private struct TaskAlerts {
 			end = Calendar.gregorian(start.timeZone).date(byAdding: .day, value: length.days, to: start.date)?.addingTimeInterval(Double(length.seconds))
 		} else { end = self.due?.date }
 		alarms = document.alarms.compactMap { Alarm($0, device: device) }
-		places = Set(document.placeAlerts)
+		places = Dictionary(document.placeAlerts.map { ($0.alert, $0.id) }) { first, _ in first }
 	}
 
 	func alerts(href: String, list: String, canComplete: Bool, now: Date, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
-		var dates = Set(alarms.compactMap { $0.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)) })
+		// 同じ時刻の通知が重なっていても、鳴らすのは 1 度。
+		var times = Dictionary(alarms.compactMap { alarm in alarm.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)).map { ($0, alarm.id) } }) { first, _ in first }
 		// 純正の「今日の通知」は、即時通知ではない。
 		var allDay: Date?
 		if let due, !due.hasTime, let minutes = options.allDayMinutes {
 			// 0 時に分を足すと、夏時間の切り替わる日にずれる。
 			let day = Calendar.gregorian(device).date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: due.date)
 			// 同じ時刻に付けた通知があれば、そちらを出す。
-			if let day, dates.insert(day).inserted { allDay = day }
+			if let day, times[day] == nil { (times[day], allDay) = (.some(nil), day) }
 		}
-		func alert(_ trigger: PlannedAlert.Trigger, _ reason: String?, _ level: PlannedAlert.Level = .urgent) -> PlannedAlert {
-			PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, level: level, start: due?.date, day: due?.day, canComplete: canComplete)
+		func alert(_ trigger: PlannedAlert.Trigger, _ id: String?, _ reason: String?, _ level: PlannedAlert.Level = .urgent) -> PlannedAlert {
+			var ringing: Date?
+			if case .time(let date) = trigger { ringing = date }
+			// 純正の「今日の通知」では、後で知らせることを選べない。
+			let snoozes = canComplete && level != .usual ? Snooze.choices(ringing: ringing, due: due, device: device) : []
+			return PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, level: level, start: due?.date, day: due?.day, canComplete: canComplete, snoozes: snoozes, alarm: id)
 		}
-		let timed = dates.map { date in alert(.time(date), due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }, date == allDay ? .usual : .urgent) }
+		let timed = times.map { date, id in alert(.time(date), id, due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }, date == allDay ? .usual : .urgent) }
 		let level = placeLevel(now: now, device: device)
-		return timed + places.compactMap { place in
+		return timed + places.compactMap { place, id in
 			switch place {
-			case .arrive(let spot): level.map { alert(.arrive(spot), place.notice, $0) }
-			case .leave(let spot): level.map { alert(.leave(spot), place.notice, $0) }
-			case .enterCar: alert(.enterCar, place.notice)
-			case .leaveCar: alert(.leaveCar, place.notice)
+			case .arrive(let spot): level.map { alert(.arrive(spot), id, place.notice, $0) }
+			case .leave(let spot): level.map { alert(.leave(spot), id, place.notice, $0) }
+			case .enterCar: alert(.enterCar, id, place.notice)
+			case .leaveCar: alert(.leaveCar, id, place.notice)
 			}
 		}
 	}
@@ -208,7 +221,7 @@ public actor AlertPlanner {
 		let tasks = try await tasks(device: device)
 		plan.openTasks = tasks.mapValues { $0.task.due?.date }
 		if options.tasks {
-			plan.hasPlaces = tasks.values.contains { $0.task.places.contains { $0.place != nil } }
+			plan.hasPlaces = tasks.values.contains { $0.task.places.keys.contains { $0.place != nil } }
 			let writable = Set(try await store.lists().filter(\.isWritable).map(\.href))
 			plan.alerts = tasks.flatMap { $1.task.alerts(href: $0, list: $1.list, canComplete: writable.contains($1.list), now: now, options: options, device: device) }.filter { $0.date.map { $0 > now } ?? true }
 			let isCar = { (alert: PlannedAlert) in alert.trigger == .enterCar || alert.trigger == .leaveCar }

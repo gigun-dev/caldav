@@ -59,3 +59,4 @@ x 2026-12-27 2026-12-27 リマインダーの「リスト」のウィジェッ�
 x 2026-12-27 2026-12-27 カレンダーの「次はこちら」のウィジェットを作る(大きさ4種類、出すカレンダーを選ぶ) +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0102
 x 2026-12-27 2026-12-27 カレンダーの「リスト」「月表示」「日付」のウィジェットを作る +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0103
 x 2026-12-27 2026-12-27 ロック画面の「次の予定」「今日が期限」「リスト」と、コントロール「新規リマインダー」を足す +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0104
+x 2026-12-27 2026-12-27 通知を長押しして後で知らせる(1時間後・13:00・明日)を選べるようにする +ios-client @device see:docs/modeling/21-ios-client-notifications.md by:claude id:0098

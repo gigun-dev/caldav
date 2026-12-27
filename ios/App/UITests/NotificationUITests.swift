@@ -55,6 +55,28 @@ final class NotificationUITests: XCTestCase {
 		XCTAssertEqual(items, ["✓Done"])
 	}
 
+	func test通知を長押しして後で知らせることを選べる() async throws {
+		try await start()
+		try await server.addTask("Later", dueIn: 45)
+		open()
+		XCTAssert(app.navigationBars["マイリスト"].waitForExistence(timeout: 5) || app.buttons["今日"].exists)
+		try await Task.sleep(for: .seconds(2))
+		XCUIDevice.shared.press(.home)
+		XCTAssert(banner("Later").waitForExistence(timeout: 60))
+		banner("Later").press(forDuration: 1.2)
+		let hour = springboard.buttons["1時間後にリマインダー"].firstMatch
+		XCTAssert(hour.waitForExistence(timeout: 5))
+		XCTAssert(springboard.buttons["実行済みにする"].exists && springboard.buttons["明日再通知"].exists)
+		XCTAssert(springboard.buttons.matching(NSPredicate(format: "label ENDSWITH ':00にリマインダー通知'")).firstMatch.exists)
+		hour.tap()
+		var text = ""
+		for _ in 0 ..< 20 where !text.contains("RELTYPE=SNOOZE") {
+			try await Task.sleep(for: .milliseconds(500))
+			text = try await server.text(of: "Later") ?? ""
+		}
+		XCTAssert(text.contains("ACKNOWLEDGED:") && text.contains("RELATED-TO;RELTYPE=SNOOZE:"), text)
+	}
+
 	func test予定の通知を押すと詳細が開く() async throws {
 		try await start()
 		try await server.addEvent("Meeting", startsIn: 45)

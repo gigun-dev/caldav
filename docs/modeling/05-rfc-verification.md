@@ -880,3 +880,16 @@ RFC 6764 §5 の原文は `/.well-known/caldav` を登録し、HTTPリダイレ�
 | 使えない組み合わせ | §3.3.10 の表の N/A | 例外。完了は「対応外」、期間検索と空き時間には出ない(以前に例外だった組と同じ) |
 
 §3.8.5.3 の例は、期待値を原文から写して `rrule-iterator.test.ts` に入れた。
+
+## 通知を後で知らせる(RFC 9074 §7、2026-12-27、0098)
+
+iOS クライアントの「後で知らせる」を作るときに照合した。
+
+| 論点 | 原文 | 実装 |
+|---|---|---|
+| 元の通知 | §7「Set the "ACKNOWLEDGED" property … on the triggered alarm」 | 押した時刻を UTC で書く。後にするたびに書き換える |
+| 足す通知の時刻 | 「MUST be set to trigger at the user's chosen "snooze" interval after the original alarm is triggered」「SHOULD use an absolute "TRIGGER"」 | UTC の日時。長さは押したときから数える。§7.2 の例も、15:15 に鳴ったものを 5 分後の 15:20 にしている |
+| 元との関係 | 「MUST have a "RELATED-TO" property … "RELTYPE" … "SNOOZE"」。元に `UID` がなければ「the client MUST add one」 | そのとおり。鳴った後に元の `VALARM` が消えていたら、関係を書かずに足す |
+| 後にしたものをもう一度後にする | 「MUST remove the "snooze" alarm component and return to step 2」 | 足したものを消し、新しい `UID` で作り直す。元を指し続ける |
+| 足した通知を閉じたとき | 「MUST … Set the "ACKNOWLEDGED" … or Remove」 | **していない**。閉じたことを iOS から受け取っていないため。過ぎた通知は鳴らさないので、自作の間では影響がない |
+| 期日を変えた後 | 書かれていない | 足した通知を消す |

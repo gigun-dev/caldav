@@ -346,8 +346,13 @@ export function applyReopen(vtodo: Component): Component {
 // 「前進」を意味する advance という名前のままだと呼び出し側の意図と語彙が食い違うため、
 // 正負どちらの方向も自然に表せる中立な shift に改名する(実装は shiftMs の符号をそのまま
 // 使うだけで元から双方向対応していた — 名前だけが片方向を示唆していた)。
+//
+// 「後で知らせる」ために足された通知(removeSnoozeAlarms)は、動かさずに消す。元の期日の通知を後にした
+// 約束なので、期日が動いた後まで残すと、次の回の期日の 1 時間後などに余分に鳴る。
+// 自作クライアント(ios の Snooze.swift)も同じ。期日が同じ値で書き直されただけなら、約束は残す。
 export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): Component {
-	const components = vtodo.components.map((c) => {
+	if (shiftMs === 0) return vtodo;
+	const components = removeSnoozeAlarms(vtodo).components.map((c) => {
 		if (c.name !== "VALARM") return c;
 		if (firstProp(c, "X-APPLE-PROXIMITY") !== undefined) return c; // 位置アラーム: 前進しない
 		// ACTION:NONE は「通知なし」の印で、日時は飾り。純正も自作クライアント(Recurrence.swift)も動かさない。
@@ -367,6 +372,14 @@ export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): C
 		return upsertProperty(c, "TRIGGER", formatCalDateTime(newTrigger), triggerProp.parameters);
 	});
 	return { ...vtodo, components };
+}
+
+/** 「後で知らせる」ために足された VALARM を取り除く。RELATED-TO;RELTYPE=SNOOZE が目印(RFC 9074 §7)。 */
+export function removeSnoozeAlarms(vtodo: Component): Component {
+	const isSnoozeAlarm = (c: Component) =>
+		c.name === "VALARM" &&
+		c.properties.some((p) => p.name === "RELATED-TO" && paramFirst(p, "RELTYPE")?.toUpperCase() === "SNOOZE");
+	return { ...vtodo, components: vtodo.components.filter((c) => !isSnoozeAlarm(c)) };
 }
 
 /**

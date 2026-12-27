@@ -419,19 +419,31 @@ public actor TaskStore {
 
 	/// 通知から完了にする。`due` は、知らせた回の期日。その間に終わったか次の回へ進んでいたら、何もしない。書けないリストでも同じ。
 	public func complete(_ href: String, due: Date?, now: Date, device: TimeZone = .current) throws {
-		try complete(href, now: now) { ($0.taskLines(["DUE"]).first ?? $0.taskLines(["DTSTART"]).first).flatMap { Due($0, device: device) }?.date == due }
+		guard try open(href, if: { $0.anyDue(device)?.date == due }) != nil else { return }
+		try complete(href, now: now)
+	}
+
+	/// 通知を後で知らせ直す。その間に終わったか期日が変わっていたら、何もしない。書けないリストでも同じ。
+	public func snooze(_ target: AlertTarget, _ choice: Snooze, now: Date, device: TimeZone = .current) throws {
+		try db.transaction {
+			guard var document = try open(target.href, if: { $0.anyDue(device)?.date == target.start }), var item = try item(target.href) else { return }
+			document.snooze(alarm: target.alarm, until: choice.date(now: now, due: document.anyDue(device), device: device), now: now)
+			item.current = document.text
+			try save(item)
+		}
 	}
 
 	/// ウィジェットから完了にする。通知からと同じく、見せた回がもう残っていなければ何もしない。
 	public func complete(_ href: String, occurrence: String?, now: Date) throws {
-		try complete(href, now: now) { $0.occurrence == occurrence }
+		guard try open(href, if: { $0.occurrence == occurrence }) != nil else { return }
+		try complete(href, now: now)
 	}
 
-	private func complete(_ href: String, now: Date, if isSame: (TaskDocument) -> Bool) throws {
-		guard let item = try item(href), let text = item.current, try lists().first(where: { $0.href == item.list })?.isWritable == true else { return }
+	/// 書き込めるリストの、まだ終わっていない項目。
+	private func open(_ href: String, if isSame: (TaskDocument) -> Bool) throws -> TaskDocument? {
+		guard let item = try item(href), let text = item.current, try lists().first(where: { $0.href == item.list })?.isWritable == true else { return nil }
 		let document = TaskDocument(text)
-		guard !document.isClosed, isSame(document) else { return }
-		try complete(href, now: now)
+		return !document.isClosed && isSame(document) ? document : nil
 	}
 
 	/// 控えを消し、元の項目を前の回へ戻す。その間に他の端末が変えた所は残す。

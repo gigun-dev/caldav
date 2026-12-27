@@ -105,9 +105,9 @@ extension [TaskDocument.Line] {
 }
 
 extension TaskDocument {
-	var placeAlerts: [PlaceAlert] { alarms.compactMap(\.placeAlert) }
+	var placeAlerts: [(alert: PlaceAlert, id: String?)] { alarms.compactMap { alarm in alarm.placeAlert.map { ($0, alarm.alarmID) } } }
 	/// 画面で変えられるのは 1 つだけ。
-	var placeAlert: PlaceAlert? { placeAlerts.first }
+	var placeAlert: PlaceAlert? { placeAlerts.first?.alert }
 
 	/// 純正と同じく、変えたら新しい通知にする。同じ番号のままだと、他の端末が変更に気づかないことがある。
 	mutating func setPlaceAlert(_ alert: PlaceAlert?) {
