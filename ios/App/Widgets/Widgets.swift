@@ -5,6 +5,9 @@ import WidgetKit
 struct Widgets: WidgetBundle {
 	var body: some Widget {
 		UpNextWidget()
+		DateWidget()
+		MonthWidget()
+		EventListWidget()
 		ListWidget()
 	}
 }

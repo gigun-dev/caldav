@@ -57,3 +57,4 @@ x 2026-12-27 2026-12-26 夏時間で存在しない時刻の回を、RFC 5545 §
 x 2026-12-27 2026-12-25 詳細画面に場所の通知を足す(位置情報の許可と監視) +ios-client @device see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0086
 x 2026-12-27 2026-12-27 リマインダーの「リスト」のウィジェットを作る(大きさ4種類、リストを選ぶ、丸で完了) +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0101
 x 2026-12-27 2026-12-27 カレンダーの「次はこちら」のウィジェットを作る(大きさ4種類、出すカレンダーを選ぶ) +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0102
+x 2026-12-27 2026-12-27 カレンダーの「リスト」「月表示」「日付」のウィジェットを作る +ios-client @device see:docs/modeling/22-ios-client-widgets.md by:claude id:0103
