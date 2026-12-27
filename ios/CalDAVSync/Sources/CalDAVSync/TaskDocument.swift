@@ -225,7 +225,7 @@ public struct TaskDocument: Sendable {
 			}
 		}
 		// 後で知らせる通知が、写した側の元の通知を指すようにする。
-		for i in lines.indices where lines[i].name == "RELATED-TO" {
+		for i in lines.indices where lines[i].isSnooze {
 			if let id = alarmIDs[lines[i].value] { lines[i] = lines[i].replacingValue(id) }
 		}
 	}

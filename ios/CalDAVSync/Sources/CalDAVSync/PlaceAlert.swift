@@ -105,7 +105,7 @@ extension [TaskDocument.Line] {
 }
 
 extension TaskDocument {
-	var placeAlerts: [(alert: PlaceAlert, id: String?)] { alarms.compactMap { alarm in alarm.placeAlert.map { ($0, alarm.alarmID) } } }
+	var placeAlerts: [(alert: PlaceAlert, key: String)] { alarms.compactMap { alarm in alarm.placeAlert.map { ($0, alarm.alarmKey) } } }
 	/// 画面で変えられるのは 1 つだけ。
 	var placeAlert: PlaceAlert? { placeAlerts.first?.alert }
 
@@ -128,5 +128,6 @@ extension TaskDocument {
 			new.insert(head.map { Line($0) } + (alert.place.map { [$0.line] } ?? []) + ["X-WR-ALARMUID:\(id)", "END:VALARM"].map { Line($0) }, at: 0)
 		}
 		setAlarms(new)
+		removeOrphanSnoozes()
 	}
 }

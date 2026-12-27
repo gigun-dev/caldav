@@ -369,7 +369,8 @@ export function shiftAbsoluteAlarmTriggers(vtodo: Component, shiftMs: number): C
 
 		const newEpoch = toEpochMillis(triggerValue) + shiftMs;
 		const newTrigger = { ...triggerValue, ...epochToUtcFields(newEpoch) };
-		return upsertProperty(c, "TRIGGER", formatCalDateTime(newTrigger), triggerProp.parameters);
+		// 前の時刻での「確認済み」を残すと、期日を早めたときに、クライアントが止めた通知とみなして鳴らさない。
+		return upsertProperty(removeProperty(c, "ACKNOWLEDGED"), "TRIGGER", formatCalDateTime(newTrigger), triggerProp.parameters);
 	});
 	return { ...vtodo, components };
 }

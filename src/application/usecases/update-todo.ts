@@ -44,6 +44,7 @@ import {
 	removeDueAnchoredAlarmTriggers,
 	removeProximityAlarms,
 	shiftAbsoluteAlarmTriggers,
+	removeSnoozeAlarms,
 	stampUpdate,
 	upsertProximityAlarm,
 	type VTodoDuePatch,
@@ -429,11 +430,9 @@ export class UpdateTodo {
 			const zoneOf = zoneResolverFor(looked.resource.payload);
 			const oldInstance = looked.vtodo.due ?? looked.vtodo.dtstart; // 旧 DUE、無ければ旧 DTSTART。
 			const shiftMs = dueShiftMillis(oldInstance, parsed.newDueEpoch!, zoneOf);
-			if (shiftMs !== undefined) {
-				patched = shiftAbsoluteAlarmTriggers(patched, shiftMs);
-			}
 			// oldInstance が undefined(旧 DUE も旧 DTSTART も無い)のときは shift 基準が無いので
-			// 何もしない(仕様どおり — dueShiftMillis の JSDoc 参照)。
+			// 動かさない(dueShiftMillis の JSDoc 参照)。後で知らせる通知だけは、期日が変われば消す。
+			patched = shiftMs === undefined ? removeSnoozeAlarms(patched) : shiftAbsoluteAlarmTriggers(patched, shiftMs);
 		}
 
 		// --- 位置(geofence)リマインダーの patch(#51 Phase 1)-----------------------------------
