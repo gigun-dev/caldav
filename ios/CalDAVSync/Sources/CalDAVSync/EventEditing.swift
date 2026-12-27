@@ -245,9 +245,10 @@ private struct EventParts {
 		}
 		if index(of: key) == nil, let event = detached(key) { events.append(event) }
 		guard let target = index(of: key) else { return }
-		var original = alarm
+		// もう一度後にするときは、元の通知までたどる。
+		var original = events[target].alarms.first { $0.alarmKey == alarm }?.snoozedID ?? alarm
 		// 日時で決めた通知は元の予定にあり、ほかの端末もそこを見て止める。後で知らせる通知は、その回に足す。
-		if let master, let i = events[master].alarms.firstIndex(where: { $0.alarmKey == alarm && ringsOnce($0) }) {
+		if let master, let i = events[master].alarms.firstIndex(where: { $0.alarmKey == original && ringsOnce($0) }) {
 			var alarms = events[master].alarms
 			if alarms[i].alarmID == nil { alarms[i].insert(Line("UID:\(UUID().uuidString)"), at: 1) }
 			alarms[i].acknowledge(now)
@@ -306,11 +307,13 @@ private struct EventParts {
 
 	/// 別の予定として作り直す。
 	mutating func renew(uid: String, now: Date) {
+		// 後で知らせる通知は、別の部品にある元の通知を指すことがある。部品ごとに番号を替えると、つながりが切れる。
+		let alarmIDs = TaskDocument.newAlarmIDs(events.flatMap(\.alarms))
 		for i in events.indices {
 			events[i].replace(["UID"], with: [Line("UID:\(uid)")])
 			events[i].replace(["CREATED"], with: [Line("CREATED:\(TaskDocument.utc(now))")])
 			events[i].replace(["SEQUENCE"], with: [Line("SEQUENCE:0")])
-			events[i].renewAlarmIDs()
+			events[i].renewAlarmIDs(alarmIDs)
 		}
 	}
 
