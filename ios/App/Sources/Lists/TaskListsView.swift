@@ -9,6 +9,8 @@ struct TaskListsView: View {
 	@Environment(Session.self) private var session
 	@State private var isConfirmingSignOut = false
 	@State private var path: [String] = []
+	/// 書き始めるリスト。
+	@State private var adding: String?
 
 	var body: some View {
 		NavigationStack(path: $path) {
@@ -23,7 +25,7 @@ struct TaskListsView: View {
 			.navigationTitle("マイリスト")
 			.navigationDestination(for: String.self) { href in
 				if let list = account.lists.first(where: { $0.href == href }) {
-					TasksView(account: account, list: list).id(href)
+					TasksView(account: account, list: list, adding: $adding).id(href)
 				} else if account.lists.isEmpty {
 					// 通知を押して起動した直後は、まだ読んでいない。
 					ProgressView()
@@ -46,10 +48,23 @@ struct TaskListsView: View {
 				Text("サーバーの内容は残ります。まだ送っていない変更は失われます。")
 			}
 		}
-		.onChange(of: session.notifier.opened, initial: true) { _, target in
-			guard let target, target.kind == .task else { return }
-			path = [target.list]
-			session.notifier.opened = nil
+		.onChange(of: session.notifier.opened, initial: true) { open() }
+		.onChange(of: account.lists) { open() }
+		// 読み終える前に戻ったら、やめる。残すと、次に開いたときに書き始めてしまう。
+		.onChange(of: path) { if path.last != adding { adding = nil } }
+	}
+
+	private func open() {
+		guard let target = session.notifier.opened, target.kind == .task else { return }
+		switch target {
+		case .newTask:
+			// 起動した直後は、まだ読んでいない。読み終えたら、もう一度ここへ来る。
+			guard !account.lists.isEmpty else { return }
+			adding = account.lists.first(where: \.canHoldNewTasks)?.href
+			path = adding.map { [$0] } ?? []
+		case .allLists: (adding, path) = (nil, [])
+		default: (adding, path) = (nil, [target.list])
 		}
+		session.notifier.opened = nil
 	}
 }

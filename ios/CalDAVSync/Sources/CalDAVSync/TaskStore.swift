@@ -222,11 +222,20 @@ public actor TaskStore {
 	/// ウィジェットに見せる内容を書き直す。変わったときだけ真を返す。
 	public func writeWidgetContent(_ schedule: WidgetContent.Schedule?) throws -> Bool {
 		guard let widgetFile else { return false }
-		let content = WidgetContent(lists: try lists().filter(\.holdsTasks).map { list in
+		let device = schedule.flatMap { TimeZone(identifier: $0.timeZone) } ?? .current
+		var deadlines: [WidgetContent.Deadline] = []
+		var content = WidgetContent(lists: try lists().filter(\.holdsTasks).map { list in
 			let all = try sorted(in: list.href), open = all.filter { !$0.document.isClosed }
+			if let schedule {
+				deadlines += open.compactMap { item in
+					guard let due = item.document.details(device: device).due, due.date < schedule.end else { return nil }
+					return WidgetContent.Deadline(list: list.href, title: item.document.title, date: due.date, hasTime: due.hasTime)
+				}
+			}
 			return WidgetContent.List(href: list.href, name: list.name, color: list.color, isWritable: list.isWritable, count: open.count, hasClosed: open.count < all.count,
 				rows: open.prefix(WidgetContent.maxRows).map { WidgetContent.Row(href: $0.item.href, title: $0.document.title, occurrence: $0.document.occurrence) })
 		}, schedule: schedule)
+		if schedule != nil { content.deadlines = deadlines }
 		guard content != WidgetContent(contentsOf: widgetFile) else { return false }
 		try JSONEncoder().encode(content).write(to: widgetFile, options: .atomic)
 		return true

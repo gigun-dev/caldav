@@ -53,6 +53,12 @@ public struct AlertTarget: Equatable, Sendable {
 	/// リストだけを開くとき。
 	public init(list: String) { (kind, href, self.list, start) = (.task, "", list, nil) }
 
+	/// リストの一覧を開くとき。
+	public static let allLists = AlertTarget(list: "")
+
+	/// 新しいリマインダーを書き始めるとき。どのリストに足すかは、リストを読み終えてから画面が決める。
+	public static let newTask = AlertTarget(list: "new")
+
 	/// 予定を開くとき。
 	public init(event href: String, start: Date) { (kind, self.href, list, self.start) = (.event, href, "", start) }
 

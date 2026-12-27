@@ -26,6 +26,15 @@ public struct WidgetContent: Codable, Equatable, Sendable {
 		public init(href: String, title: String, occurrence: String?) { (self.href, self.title, self.occurrence) = (href, title, occurrence) }
 	}
 
+	/// 期日のあるリマインダー。
+	public struct Deadline: Codable, Equatable, Sendable {
+		public let list: String, title: String
+		/// 日付だけなら、その日の 0 時。
+		public let date: Date, hasTime: Bool
+
+		public init(list: String, title: String, date: Date, hasTime: Bool) { (self.list, self.title, self.date, self.hasTime) = (list, title, date, hasTime) }
+	}
+
 	/// カレンダーのウィジェットに見せる予定。
 	public struct Schedule: Codable, Equatable, Sendable {
 		public struct Calendar: Codable, Equatable, Sendable, Identifiable {
@@ -53,14 +62,17 @@ public struct WidgetContent: Codable, Equatable, Sendable {
 		/// `calendars` の予定。終日の予定は、書いた後に時間帯が変わっても同じ日付に出す。
 		public func events(in calendars: Set<String>, device: TimeZone = .current) -> [EventOccurrence] {
 			let shown = events.filter { calendars.contains($0.list) }
-			guard let written = TimeZone(identifier: timeZone), written != device else { return shown }
-			let old = Foundation.Calendar.gregorian(written), new = Foundation.Calendar.gregorian(device)
-			func move(_ date: Date) -> Date { new.date(from: old.dateComponents([.year, .month, .day], from: date)) ?? date }
 			return shown.map { event in
 				guard event.isAllDay else { return event }
 				return EventOccurrence(id: event.id, key: event.key, href: event.href, list: event.list, title: event.title, location: event.location,
-					start: move(event.start), end: move(event.end), isAllDay: true, isRecurring: event.isRecurring)
+					start: day(event.start, in: device), end: day(event.end, in: device), isAllDay: true, isRecurring: event.isRecurring)
 			}
+		}
+
+		/// 書いたときの日付を、今の時間帯の同じ日付にする。
+		fileprivate func day(_ date: Date, in device: TimeZone) -> Date {
+			guard let written = TimeZone(identifier: timeZone), written != device else { return date }
+			return Foundation.Calendar.gregorian(device).date(from: Foundation.Calendar.gregorian(written).dateComponents([.year, .month, .day], from: date)) ?? date
 		}
 	}
 
@@ -70,8 +82,16 @@ public struct WidgetContent: Codable, Equatable, Sendable {
 	public var lists: [List]
 	/// 前の版のアプリが書いたものにはない。
 	public var schedule: Schedule?
+	/// `schedule` と同じ日までの分。期限の過ぎたものは、いつのものでも入れる。
+	var deadlines: [Deadline]?
 
 	public init(lists: [List], schedule: Schedule? = nil) { (self.lists, self.schedule) = (lists, schedule) }
+
+	/// 日付だけの期日は、書いた後に時間帯が変わっても同じ日付にする。書いていなければ nil。
+	public func deadlines(device: TimeZone = .current) -> (all: [Deadline], end: Date)? {
+		guard let schedule, let deadlines else { return nil }
+		return (deadlines.map { $0.hasTime ? $0 : Deadline(list: $0.list, title: $0.title, date: schedule.day($0.date, in: device), hasTime: false) }, schedule.end)
+	}
 
 	/// アカウントがないときは nil。
 	public init?(contentsOf file: URL) {

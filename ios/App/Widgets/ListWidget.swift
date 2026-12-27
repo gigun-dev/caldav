@@ -7,7 +7,7 @@ struct ListWidget: Widget {
 		AppIntentConfiguration(kind: "list", intent: SelectList.self, provider: ListProvider()) { ListWidgetView(entry: $0) }
 			.configurationDisplayName("リスト")
 			.description("リマインダーのリストに素早くアクセスできます。")
-			.supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLargePortrait])
+			.supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLargePortrait, .accessoryRectangular])
 			// 小と中の行は、純正では標準の余白より端に近い。
 			.contentMarginsDisabled()
 	}

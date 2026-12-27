@@ -8,6 +8,10 @@ struct ListWidgetView: View {
 	@Environment(\.widgetFamily) private var family
 
 	var body: some View {
+		if family == .accessoryRectangular { LockScreenList(content: entry.content) } else { home }
+	}
+
+	private var home: some View {
 		Group {
 			switch entry.content {
 			case .list(let list): content(list).widgetURL(WidgetLink.url(list: list.href))
@@ -109,6 +113,52 @@ private struct Rows: View {
 			ForEach(rows.count ..< max(limit, rows.count), id: \.self) { _ in Color.clear }
 		}
 	}
+}
+
+/// ロック画面の長方形。2 件あれば項目だけにし、1 件までならリスト名も出す。
+private struct LockScreenList: View {
+	let content: ListEntry.Content
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			switch content {
+			case .list(let list):
+				if list.rows.count < 2 { Text(list.name).fontWeight(.semibold).widgetAccentable().padding(.bottom, list.rows.isEmpty ? 0 : 5) }
+				ForEach(list.rows.prefix(2)) { row in
+					if list.isWritable {
+						// 純正に合わせ、題名を押しても済ませる。丸だけでは小さくて押しにくい。
+						Toggle(isOn: false, intent: CompleteReminder(href: row.href, occurrence: row.occurrence)) { Text(row.title) }.toggleStyle(LockScreenRowStyle())
+					} else { LockScreenRow(isOn: false) { Text(row.title) } }
+				}
+				if list.rows.isEmpty { Text(list.hasClosed ? "全項目実行済み" : "リマインダーなし") }
+			case .noAccount: Text("アプリを開いて、アカウントを追加してください").font(.caption).lineLimit(3)
+			case .missing: Text("リストがありません。選び直してください").font(.caption).lineLimit(3)
+			}
+		}
+		.lineLimit(1)
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+		.widgetURL(url)
+		.containerBackground(.clear, for: .widget)
+	}
+
+	private var url: URL? { if case .list(let list) = content { WidgetLink.url(list: list.href) } else { nil } }
+}
+
+private struct LockScreenRow<Title: View>: View {
+	let isOn: Bool
+	@ViewBuilder let title: Title
+
+	var body: some View {
+		HStack(spacing: 9) {
+			Image(systemName: isOn ? "circle.inset.filled" : "circle").fontWeight(.light).foregroundStyle(isOn ? .primary : .secondary).widgetAccentable()
+			title
+		}
+		.frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(.rect)
+	}
+}
+
+private struct LockScreenRowStyle: ToggleStyle {
+	func makeBody(configuration: Configuration) -> some View { LockScreenRow(isOn: configuration.isOn) { configuration.label } }
 }
 
 private struct CircleStyle: ToggleStyle {

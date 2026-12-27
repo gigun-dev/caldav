@@ -133,6 +133,11 @@ public final class ListModel {
 		if !wasBlank { open(Draft(newIn: list.href, after: nil)) }
 	}
 
+	/// 書き始められるようにする。`addAtEnd()` と違い、空の新しい行が開いていれば、そのまま使う。
+	public func startNew() {
+		if let editing, isBlankNew(editing) { focused = .title(editing.href) } else { addAtEnd() }
+	}
+
 	/// 題名の改行。保存して、すぐ下に次の行を開く。別の行に移った後に届いたものは捨てる。
 	public func submitTitle(_ href: String) {
 		guard let draft = editing, draft.href == href else { return }

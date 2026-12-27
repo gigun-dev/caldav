@@ -13,7 +13,7 @@ struct CalDAVClientApp: App {
 		let session = Session()
 		_session = State(initialValue: session)
 		AppDependencyManager.shared.add(dependency: session)
-		AppDependencyManager.shared.add(dependency: WidgetActions { await session.complete($0, occurrence: $1) })
+		AppDependencyManager.shared.add(dependency: WidgetActions { await session.complete($0, occurrence: $1) } create: { session.notifier.opened = .newTask })
 	}
 
 	var body: some Scene {

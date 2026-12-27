@@ -10,8 +10,11 @@ struct TasksView: View {
 	@State private var detailed: TaskRow?
 	@FocusState private var focus: ListModel.Field?
 	private let refresh: () async -> Void
+	/// ここに書き始めてほしいリスト。始めたら nil に戻す。
+	@Binding private var adding: String?
 
-	init(account: Account, list: TaskList) {
+	init(account: Account, list: TaskList, adding: Binding<String?>) {
+		_adding = adding
 		(self.account, self.list) = (account, list)
 		refresh = { await account.sync() }
 		_model = State(initialValue: ListModel(list: list, store: account.store) { account.syncSoon() })
@@ -92,6 +95,11 @@ struct TasksView: View {
 		}
 		.onChange(of: model.focused) { if focus != model.focused { focus = model.focused } }
 		.onChange(of: list) { model.update(list) }
+		.onChange(of: model.isLoaded && adding == list.href, initial: true) { _, isReady in
+			guard isReady else { return }
+			(adding, conflicted, detailed) = (nil, nil, nil)
+			model.startNew()
+		}
 		.onDisappear { model.focus(nil) }
 		.task { await model.run() }
 		.sheet(item: $conflicted) { row in ConflictView(title: row.title) { await model.conflicts(for: row.href) } resolve: { model.resolve($0, useAlternative: $1) } }
@@ -102,7 +110,7 @@ struct TasksView: View {
 	}
 }
 
-private extension TaskList {
+extension TaskList {
 	var canHoldNewTasks: Bool { holdsTasks && isWritable && !isMissing }
 }
 
