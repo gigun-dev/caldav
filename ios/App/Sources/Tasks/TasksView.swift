@@ -114,6 +114,7 @@ struct TasksView: View {
 				model.save(details, for: item.row, in: list.href)
 			}
 		}
+		.alert("現在地が分かりませんでした", isPresented: $model.hasFailedToLocate) {} message: { Text("位置情報の許可を確かめるか、「カスタム」で場所を選んでください。") }
 		.alert(model.problem == .notSaved ? "保存できませんでした" : "この繰り返しは完了にできません", isPresented: $model.hasProblem) {} message: {
 			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回の日付を決められません。")
 		}

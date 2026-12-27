@@ -37,6 +37,9 @@ public final class ListModel {
 	@ObservationIgnored private let onEdit: () -> Void
 	/// 改行で次の行を開いてから、入力欄が移るまで。
 	@ObservationIgnored private var handoff: Handoff?
+	/// 現在地を調べている項目。編集を終えて行の表示が変わっても続けるので、ここで持つ。
+	private var searches: [String: Task<Void, Never>] = [:]
+	public var hasFailedToLocate = false
 	/// 空のまま一覧から消し、続きの画面で編集している新しい行。
 	@ObservationIgnored private var continued: Draft?
 	@ObservationIgnored private var lastSave: Task<Void, Never>?
@@ -140,6 +143,22 @@ public final class ListModel {
 		if details != row.details { save(details, for: row, in: list.href) }
 	}
 
+	public func isLocating(_ href: String) -> Bool { searches[href] != nil }
+
+	/// 現在地が分かったら、項目に付ける。
+	public func locate(_ href: String, find: @escaping @MainActor () async -> Place?) {
+		guard list.isWritable, searches[href] == nil else { return }
+		searches[href] = Task {
+			let found = await find()
+			// 調べている間に、別の場所を選んでいた。
+			guard !Task.isCancelled else { return }
+			searches[href] = nil
+			if let found { change(href) { $0.place = .alert(at: found, leaving: false) } } else { hasFailedToLocate = true }
+		}
+	}
+
+	public func stopLocating(_ href: String) { searches.removeValue(forKey: href)?.cancel() }
+
 	/// 編集を終え、別の画面で続きを編集するための行を返す。空の新しい行は一覧からは消えるが、続きの画面で保存すれば残る。
 	public func finishEditing(_ href: String) -> TaskRow? {
 		guard let draft = editing, draft.href == href else { return rows.first { $0.href == href } }
@@ -204,10 +223,13 @@ public final class ListModel {
 
 	private func open(_ draft: Draft) {
 		editing = draft
-		continued = nil
+		insert(draft)
+		focused = .title(draft.href)
+	}
+
+	private func insert(_ draft: Draft) {
 		let index = draft.after.flatMap { after in rows.firstIndex { $0.href == after } }.map { $0 + 1 } ?? rows.count
 		rows.insert(TaskRow(href: draft.href, document: draft.edited(now: now())), at: index)
-		focused = .title(draft.href)
 	}
 
 	/// 詳細画面での編集を保存する。`row` は開いたときの行。`target` がこのリストでなければ、そちらへ移す。
@@ -217,10 +239,11 @@ public final class ListModel {
 			// 開いていた位置に戻して、新しい行として保存する。
 			(draft.title, draft.notes) = (details.title, details.notes)
 			draft.change(now: now()) { $0 = details }
-			focus(nil)
-			open(draft)
-			return focus(nil)
+			continued = nil
+			insert(draft)
+			return commit(draft)
 		}
+		if details.place != row.details.place { stopLocating(row.href) }
 		var document = TaskDocument(row.text)
 		document.apply(details, now: now())
 		let (edited, list) = (document.text, list.href)
@@ -239,6 +262,10 @@ public final class ListModel {
 		handoff = nil
 		guard let draft = editing else { return }
 		editing = nil
+		commit(draft)
+	}
+
+	private func commit(_ draft: Draft) {
 		let (date, revision) = (now(), undoRevision)
 		if let i = rows.firstIndex(where: { $0.href == draft.href }) {
 			if isBlankNew(draft) {
