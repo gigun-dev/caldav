@@ -72,26 +72,20 @@ extension TaskDocument {
 	/// 鳴った通知を確認済みにし、知らせ直す通知を足す(RFC 9074 §7)。純正と同じく、期日は変えない。
 	mutating func snooze(alarm key: String?, until date: Date, now: Date) {
 		var alarms = alarms
-		var original: String?
+		// 鳴った通知が消えていても、頼まれた知らせは足し、消えた番号を指しておく。関係を書かないと、期日を変えたときに消せない。
+		var original = key.flatMap { $0.contains("\n") ? nil : $0 } ?? UUID().uuidString
 		if let rung = alarms.firstIndex(where: { $0.alarmKey == key }) {
 			// 知らせ直したものをもう一度後にするときも、元の通知を指す。
-			original = alarms[rung].snoozedID
-			if original == nil {
-				if alarms[rung].alarmID == nil { alarms[rung].insert(Line("UID:\(UUID().uuidString)"), at: 1) }
-				original = alarms[rung].alarmID
-			}
+			if let id = alarms[rung].snoozedID ?? alarms[rung].alarmID { original = id } else { alarms[rung].insert(Line("UID:\(original)"), at: 1) }
 		}
-		if let original {
-			alarms.removeAll { $0.snoozedID == original }
-			for i in alarms.indices where alarms[i].alarmID == original {
-				alarms[i].removeAll { $0.name == "ACKNOWLEDGED" }
-				alarms[i].insert(Line("ACKNOWLEDGED:\(Self.utc(now))"), at: alarms[i].count - 1)
-			}
+		alarms.removeAll { $0.snoozedID == original }
+		for i in alarms.indices where alarms[i].alarmID == original {
+			alarms[i].removeAll { $0.name == "ACKNOWLEDGED" }
+			alarms[i].insert(Line("ACKNOWLEDGED:\(Self.utc(now))"), at: alarms[i].count - 1)
 		}
-		// 鳴った通知が消えていても、頼まれた知らせは足す。
 		let new = UUID().uuidString
-		alarms.append((["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:\(Self.utc(date))", "UID:\(new)"]
-			+ (original.map { ["RELATED-TO;RELTYPE=SNOOZE:\($0)"] } ?? []) + ["X-WR-ALARMUID:\(new)", "END:VALARM"]).map { Line($0) })
+		alarms.append(["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:\(Self.utc(date))", "UID:\(new)",
+			"RELATED-TO;RELTYPE=SNOOZE:\(original)", "X-WR-ALARMUID:\(new)", "END:VALARM"].map { Line($0) })
 		setAlarms(alarms)
 		touch(now)
 	}
@@ -99,10 +93,14 @@ extension TaskDocument {
 	/// 知らせ直す約束は、その回の期日に対するもの。期日を変えたか次の回へ進んだら、残さない。
 	mutating func removeSnoozes() { setAlarms(alarms.filter { $0.snoozedID == nil }) }
 
-	/// 元の通知を消したか替えたときに、それを後にした約束も消す。
-	mutating func removeOrphanSnoozes() {
-		let ids = Set(alarms.compactMap(\.alarmID))
-		setAlarms(alarms.filter { $0.snoozedID.map(ids.contains) ?? true })
+	/// 元の通知を消したか替えたときに、それを後にした約束も消す。`sources` でもう元がなかったものは、消えた後に頼まれたものなので残す。
+	mutating func removeOrphanSnoozes(from sources: [TaskDocument]) {
+		func paired(_ document: TaskDocument) -> [String] {
+			let ids = Set(document.alarms.compactMap(\.alarmID))
+			return document.alarms.filter { $0.snoozedID.map(ids.contains) ?? false }.map(\.alarmKey)
+		}
+		let orphaned = Set(sources.flatMap(paired)).subtracting(paired(self))
+		setAlarms(alarms.filter { $0.snoozedID == nil || !orphaned.contains($0.alarmKey) })
 	}
 }
 

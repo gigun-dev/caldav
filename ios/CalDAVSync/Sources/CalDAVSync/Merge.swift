@@ -80,10 +80,11 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 			alternatives.append(.field(group: group.rawValue, lines: r.values(group)))
 		}
 	}
-	if result.takeSnoozes(from: l, since: b) { changed = true }
+	// 日時の組を端末から採ると、サーバー側の「後で」も端末の通知ごと入れ替わる。両方の変更を入れ直し、同じ通知なら端末を優先する。
+	for side in [r, l] where result.takeSnoozes(from: side, since: b) { changed = true }
 	// 差が更新日時だけなら、送り直さずにサーバーの文書をそのまま使う。
 	guard changed else { return MergeResult(text: remote) }
-	result.removeOrphanSnoozes()
+	result.removeOrphanSnoozes(from: [l, r])
 	let stamps: Set<String> = ["DTSTAMP", "LAST-MODIFIED"]
 	for name in stamps { result.replace([name], with: l.taskLines([name])) }
 	// 日時を変えた版の番号(RFC 5545 §3.8.7.4)。戻ると、古い版とみなされる。
@@ -108,19 +109,21 @@ extension TaskDocument {
 		sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map(\.content))
 	}
 
-	/// `local` が後にした通知の、確認済みの印と、後で知らせる通知を移す。通知ごとに比べ、もう片方が別の通知を後にしたことは残す。
-	fileprivate mutating func takeSnoozes(from local: TaskDocument, since base: TaskDocument) -> Bool {
-		// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。
-		guard sameBytes(sorted(properties(FieldGroup.schedule.names)), sorted(local.properties(FieldGroup.schedule.names))) else { return false }
+	/// `side` が後にした通知の、確認済みの印と、後で知らせる通知を移す。通知ごとに比べ、もう片方が別の通知を後にしたことは残す。
+	fileprivate mutating func takeSnoozes(from side: TaskDocument, since base: TaskDocument) -> Bool {
+		// 約束はその回の期日に対するもの。日時が動いていたら捨てる。繰り返しの規則だけの変更では、今の回は変わらない。
+		let occurrence: Set<String> = ["DTSTART", "DTEND", "DUE", "DURATION"]
+		guard sameBytes(sorted(properties(occurrence)), sorted(side.properties(occurrence))) else { return false }
 		func same(_ alarms: [[Line]], as alarm: [Line]) -> Int? {
 			let found = alarms.indices.filter { alarms[$0].snoozedID == nil && alarms[$0].content == alarm.content }
 			return found.first { alarms[$0].alarmID == alarm.alarmID } ?? found.first
 		}
-		func snoozes(_ alarm: [Line], in alarms: [[Line]]) -> [[Line]] { alarm.alarmID.map { id in alarms.filter { $0.snoozedID == id } } ?? [] }
+		func snoozes(of id: String?, in alarms: [[Line]]) -> [[Line]] { id.map { id in alarms.filter { $0.snoozedID == id } } ?? [] }
+		func texts(_ alarms: [[Line]]) -> [String] { sorted(alarms.map { $0.map(\.logical).joined(separator: "\n") }) }
 		func state(_ alarm: [Line], in alarms: [[Line]]) -> [String] {
-			sorted(alarm.filter { $0.name == "ACKNOWLEDGED" }.map(\.logical) + snoozes(alarm, in: alarms).map { $0.map(\.logical).joined(separator: "\n") })
+			sorted(alarm.filter { $0.name == "ACKNOWLEDGED" }.map(\.logical) + texts(snoozes(of: alarm.alarmID, in: alarms)))
 		}
-		let (theirs, before) = (local.alarms, base.alarms)
+		let (theirs, before) = (side.alarms, base.alarms)
 		var mine = alarms, changed = false
 		for alarm in theirs where alarm.snoozedID == nil {
 			let new = state(alarm, in: theirs)
@@ -128,7 +131,15 @@ extension TaskDocument {
 			let old = mine[i].alarmID
 			mine[i] = alarm
 			mine.removeAll { $0.snoozedID != nil && $0.snoozedID == old }
-			mine += snoozes(alarm, in: theirs)
+			mine += snoozes(of: alarm.alarmID, in: theirs)
+			changed = true
+		}
+		// 元の通知が消えた後に、後にしたもの。
+		for id in Set(theirs.compactMap(\.snoozedID)).subtracting(theirs.compactMap(\.alarmID)).sorted() {
+			let new = snoozes(of: id, in: theirs)
+			guard !sameBytes(texts(new), texts(snoozes(of: id, in: before))), !sameBytes(texts(new), texts(snoozes(of: id, in: mine))) else { continue }
+			mine.removeAll { $0.snoozedID == id }
+			mine += new
 			changed = true
 		}
 		if changed { setAlarms(mine) }

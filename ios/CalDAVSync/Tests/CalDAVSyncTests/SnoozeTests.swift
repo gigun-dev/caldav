@@ -211,6 +211,44 @@ private func value(_ alarm: [TaskDocument.Line], _ name: String) -> String? { al
 		}
 	}
 
+	@Test func `繰り返しの規則だけを変えても、他の端末が後にした約束は残る`() {
+		func text(_ alarms: [String], _ rule: String) -> String { ics("a", timed + ["RRULE:FREQ=\(rule)"] + alarms) }
+		let ruled = text(alarm("o"), "WEEKLY"), mine = text(snoozed, "DAILY")
+		for (local, remote) in [(ruled, mine), (mine, ruled)] {
+			let merged = merge(base: text(alarm("o"), "DAILY"), local: local, remote: remote), result = TaskDocument(merged.text ?? "")
+			#expect(result.value("RRULE") == "FREQ=WEEKLY" && result.alarms.compactMap(\.alarmID).sorted() == ["o", "s"] && merged.alternatives.isEmpty)
+			#expect(result.alarms.first { $0.alarmID == "o" }.flatMap { value($0, "ACKNOWLEDGED") } == "20261228T080500Z")
+		}
+		// 同じ通知を両方で後にしたら、端末の方を採る。
+		let later = alarm("o", "20261228T080000Z", "ACKNOWLEDGED:20261228T080600Z") + alarm("t", "20261228T100600Z", "RELATED-TO;RELTYPE=SNOOZE:o")
+		#expect(TaskDocument(merge(base: text(alarm("o"), "DAILY"), local: text(later, "WEEKLY"), remote: mine).text ?? "").alarms.compactMap(\.alarmID).sorted() == ["o", "t"])
+	}
+
+	@Test func `元の通知が消えた後の約束も、合わせて残し、もう一度後にでき、期日を変えると消える`() async throws {
+		let target = try #require(AlertTarget(["kind": "task", "href": href, "list": list, "start": date("20261228T170000").timeIntervalSinceReferenceDate, "alarm": "o"], device: tokyo))
+		let base = ics("a", timed), store = try await makeStore(base)
+		try await store.snooze(target, .hour, now: date("20261228T170500"), device: tokyo)
+		var mine = try await document(store)
+		#expect(mine.alarms.map(\.snoozedID) == ["o"])
+		let titled = base.replacing("SUMMARY:A", with: "SUMMARY:B")
+		for (local, remote) in [(mine.text, titled), (titled, mine.text)] {
+			let result = TaskDocument(merge(base: base, local: local, remote: remote).text ?? "")
+			#expect(result.title == "B" && result.alarms.map(\.snoozedID) == ["o"])
+		}
+		// 端末で通知を消した後に押し、まだ送っていない。
+		let unsent = merge(base: ics("a", timed + alarm("o")), local: mine.text, remote: ics("a", ["SUMMARY:B"] + timed.dropFirst() + alarm("o")))
+		#expect(TaskDocument(unsent.text ?? "").alarms.map(\.snoozedID) == ["o"])
+
+		let rung = try #require(try await plan(store, at: "20261228T170500").first)
+		try await store.snooze(try #require(AlertTarget(rung.info, device: tokyo)), .hour, now: date("20261228T180600"), device: tokyo)
+		mine = try await document(store)
+		#expect(mine.alarms.count == 1 && mine.alarms[0].snoozedID == "o" && value(mine.alarms[0], "TRIGGER") == "20261228T100600Z")
+		var details = mine.details(device: tokyo)
+		details.due = Due(date: date("20261230T170000"), hasTime: true, timeZone: tokyo)
+		mine.apply(details, now: now, device: tokyo)
+		#expect(mine.alarms.allSatisfy { $0.snoozedID == nil && value($0, "TRIGGER") != "20261228T100600Z" })
+	}
+
 	@Test func `長さで決まる通知を後にした間に期日が動いたら、約束を捨てる`() {
 		let relative = ["BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S", "UID:o", "END:VALARM"], base = ics("a", timed + relative)
 		let mine = ics("a", timed + relative.dropLast() + ["ACKNOWLEDGED:20261228T080500Z", "END:VALARM"] + alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=SNOOZE:o"))
