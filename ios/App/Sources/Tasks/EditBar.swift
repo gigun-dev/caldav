@@ -2,6 +2,7 @@ import SwiftUI
 
 extension View {
 	/// 変えた内容を ✓ で保存し、✕ なら確かめてから捨てる画面。`NavigationStack` の中に付ける。
+	/// 変えていなくても ✓ で `save` を呼ぶ。保存が要るかは呼び出し側が決める。
 	/// `keepsEdits` は外に付ける。中に付けると、次の画面へ進んだときに外れる。
 	func editBar(_ title: LocalizedStringKey, hasChanges: Bool, canSave: Bool = true, save: @escaping () -> Void) -> some View {
 		modifier(EditBar(title: title, hasChanges: hasChanges, canSave: canSave, save: save))
@@ -28,7 +29,7 @@ private struct EditBar: ViewModifier {
 				}
 				ToolbarItem(placement: .confirmationAction) {
 					Button("保存", systemImage: "checkmark") {
-						if hasChanges { save() }
+						save()
 						dismiss()
 					}
 					.disabled(!canSave)

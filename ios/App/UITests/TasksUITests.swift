@@ -136,6 +136,15 @@ final class TasksUITests: XCTestCase {
 		app.navigationBars["カスタム"].buttons["完了"].tap()
 		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '今日' AND label CONTAINS '毎年'")).firstMatch.waitForExistence(timeout: 5))
 		XCTAssertFalse(app.buttons["他の端末と内容が違います"].exists)
+
+		// 題名のない新しい行は、「カスタム」で何も変えずに決めても残す。
+		add.tap()
+		choose("日付", "明日")
+		app.buttons["日付"].firstMatch.tap()
+		app.buttons["カスタム"].firstMatch.tap()
+		XCTAssert(app.navigationBars["日付と時刻"].waitForExistence(timeout: 5))
+		app.buttons["保存"].firstMatch.tap()
+		try await expectServer(["AB", "新規"])
 	}
 
 	private func attach(_ name: String) {
