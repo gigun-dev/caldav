@@ -1,6 +1,6 @@
 /// 競合を比べる単位。規則は docs/modeling/17「競合」、例は test/fixtures/client-sync/merge.json。
 public enum FieldGroup: String, CaseIterable, Sendable {
-	case title, notes, location, schedule, snooze, place, url, completion, priority, order
+	case title, notes, location, schedule, place, snooze, url, completion, priority, order
 
 	var names: Set<String> {
 		switch self {
@@ -11,10 +11,10 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 		// 日時は組で扱う。片方の DTSTART ともう片方の DUE を混ぜると、開始が期日より後になりうる。
 		// 時刻の通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
 		case .schedule: ["DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
-		// 通知の確認と、後で知らせる通知。
-		case .snooze: []
 		// 場所の通知だけの組。
 		case .place: []
+		// 通知の確認と、後で知らせる通知。日時と場所の通知を合わせた後に扱う。
+		case .snooze: []
 		case .url: ["URL"]
 		case .completion: ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
 		case .priority: ["PRIORITY"]
@@ -68,8 +68,14 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	for group in FieldGroup.allCases {
 		let (bv, lv, rv) = (b.compared(group), l.compared(group), r.compared(group))
 		guard !sameBytes(lv, bv), !sameBytes(lv, rv) else { continue }
-		// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。両方を戻すと、変える前の通知が鳴る。
-		if group == .snooze, !sameBytes(r.compared(.schedule), l.compared(.schedule)) { continue }
+		if group == .snooze {
+			// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。戻すと、変える前の通知が鳴る。
+			guard sameBytes(result.compared(.schedule), l.compared(.schedule)) else { continue }
+			let places = sameBytes(result.compared(.place), l.compared(.place)) ? l : result
+			result.setAlarms(places.alarms(.place) + l.alarms(.schedule))
+			changed = true
+			continue
+		}
 		let lines = l.taskLines(group.names)
 		result.replace(group.names, with: lines)
 		result.addTimeZones(from: l, usedBy: lines)
@@ -81,6 +87,7 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	}
 	// 差が更新日時だけなら、送り直さずにサーバーの文書をそのまま使う。
 	guard changed else { return MergeResult(text: remote) }
+	result.removeOrphanSnoozes()
 	let stamps: Set<String> = ["DTSTAMP", "LAST-MODIFIED"]
 	for name in stamps { result.replace([name], with: l.taskLines([name])) }
 	// 日時を変えた版の番号(RFC 5545 §3.8.7.4)。戻ると、古い版とみなされる。
@@ -102,20 +109,21 @@ extension TaskDocument {
 
 	/// 通知を確認しただけ(`ACKNOWLEDGED`)か、後で知らせることにしただけでは、日時を変えたことにしない。
 	fileprivate func compared(_ group: FieldGroup) -> [String] {
-		if group == .snooze { return sorted(alarms(group).map { $0.map(\.logical).joined(separator: "\n") }) }
-		return sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
+		if group == .snooze { return sorted(alarms.map { $0.map(\.logical).joined(separator: "\n") }) }
+		// 番号のない通知を後にすると、番号も付く。
+		return sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map { $0.filter { !["ACKNOWLEDGED", "UID", "X-WR-ALARMUID"].contains($0.name) }.map(\.logical).joined(separator: "\n") })
 	}
 
 	fileprivate func alarms(_ group: FieldGroup) -> [[Line]] {
 		switch group {
-		case .schedule, .snooze: alarms.filter { !$0.isPlaceAlarm }
+		case .schedule: alarms.filter { !$0.isPlaceAlarm }
 		case .place: alarms.filter(\.isPlaceAlarm)
 		default: []
 		}
 	}
 
 	fileprivate mutating func setAlarms(_ new: [[Line]], of group: FieldGroup) {
-		guard [.schedule, .snooze, .place].contains(group) else { return }
+		guard group == .schedule || group == .place else { return }
 		setAlarms(alarms(group == .place ? .schedule : .place) + new)
 	}
 

@@ -22,7 +22,7 @@ public struct PlannedAlert: Hashable, Sendable, Identifiable {
 	public var canComplete = false
 	/// 長押しで選べる「後で知らせる」。
 	public var snoozes: [Snooze] = []
-	/// 元の `VALARM` の番号。
+	/// 元の `VALARM` の目印(`alarmKey`)。
 	var alarm: String?
 
 	/// 鳴らす時刻。場所や車で鳴るものは nil。
@@ -101,7 +101,7 @@ struct Alarm: Sendable {
 	private enum Trigger { case at(Date), after(days: Int, seconds: Int, fromEnd: Bool) }
 	private let trigger: Trigger
 	private let acknowledged: Date?
-	let id: String?
+	let key: String
 
 	init?(_ lines: [TaskDocument.Line], device: TimeZone) {
 		func line(_ name: String) -> TaskDocument.Line? { lines.first { $0.name == name } }
@@ -114,7 +114,7 @@ struct Alarm: Sendable {
 			guard let date = Due(trigger, device: device)?.date else { return nil }
 			self.trigger = .at(date)
 		}
-		id = lines.alarmID
+		key = lines.alarmKey
 		acknowledged = line("ACKNOWLEDGED").flatMap { Due($0, device: device)?.date }
 	}
 
@@ -144,7 +144,7 @@ struct Alarm: Sendable {
 
 /// リマインダー 1 件の通知。
 private struct TaskAlerts {
-	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], places: [PlaceAlert: String?]
+	let title: String, notes: String, due: Due?, start: Due?, end: Date?, alarms: [Alarm], places: [PlaceAlert: String]
 
 	/// 終わったものは nil。
 	init?(_ document: TaskDocument, device: TimeZone) {
@@ -158,12 +158,12 @@ private struct TaskAlerts {
 			end = Calendar.gregorian(start.timeZone).date(byAdding: .day, value: length.days, to: start.date)?.addingTimeInterval(Double(length.seconds))
 		} else { end = self.due?.date }
 		alarms = document.alarms.compactMap { Alarm($0, device: device) }
-		places = Dictionary(document.placeAlerts.map { ($0.alert, $0.id) }) { first, _ in first }
+		places = Dictionary(document.placeAlerts.map { ($0.alert, $0.key) }) { first, _ in first }
 	}
 
 	func alerts(href: String, list: String, canComplete: Bool, now: Date, options: AlertOptions, device: TimeZone) -> [PlannedAlert] {
 		// 同じ時刻の通知が重なっていても、鳴らすのは 1 度。
-		var times = Dictionary(alarms.compactMap { alarm in alarm.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)).map { ($0, alarm.id) } }) { first, _ in first }
+		var times: [Date: String?] = Dictionary(alarms.compactMap { alarm in alarm.date(start: (start ?? due)?.date, end: end, calendar: .gregorian((due ?? start)?.timeZone ?? device)).map { ($0, alarm.key) } }) { first, _ in first }
 		// 純正の「今日の通知」は、即時通知ではない。
 		var allDay: Date?
 		if let due, !due.hasTime, let minutes = options.allDayMinutes {

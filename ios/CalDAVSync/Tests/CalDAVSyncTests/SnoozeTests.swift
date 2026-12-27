@@ -152,4 +152,48 @@ private func value(_ alarm: [TaskDocument.Line], _ name: String) -> String? { al
 		// 後にしただけなら、他の端末での削除を通す。
 		#expect(merge(base: base, local: mine, remote: nil).text == nil)
 	}
+
+	@Test func `番号のない通知が 2 つあっても、鳴った方だけを確認済みにする`() async throws {
+		let store = try await makeStore(ics("a", timed + ["BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S", "END:VALARM", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "END:VALARM"]))
+		let rung = try #require(try await plan(store, at: "20261228T160000").first), target = try #require(AlertTarget(rung.info, device: tokyo))
+		try await store.snooze(target, .hour, now: date("20261228T164600"), device: tokyo)
+		let alarms = try await document(store).alarms
+		#expect(alarms.count == 3 && value(alarms[0], "ACKNOWLEDGED") == nil && value(alarms[1], "ACKNOWLEDGED") != nil && alarms[2].snoozedID == alarms[1].alarmID)
+		#expect(try await plan(store, at: "20261228T164600").map(\.date) == [date("20261228T170000"), date("20261228T174600")])
+	}
+
+	@Test func `番号のない通知を後にしても、日時を変えたことにしない`() async throws {
+		let base = ics("a", timed + alarm("")), store = try await makeStore(base)
+		let rung = try #require(try await plan(store, at: "20261228T160000").first), target = try #require(AlertTarget(rung.info, device: tokyo))
+		try await store.snooze(target, .hour, now: date("20261228T170500"), device: tokyo)
+		let mine = try await document(store).text
+		#expect(merge(base: base, local: mine, remote: nil).text == nil)
+		let moved = base.replacing("T170000", with: "T200000").replacing("T080000Z", with: "T110000Z"), merged = merge(base: base, local: mine, remote: moved)
+		#expect(merged.text == moved && merged.alternatives.isEmpty)
+	}
+
+	@Test func `場所の通知を後にした約束は、他の端末の変更と合わせても残り、場所を替えたら消える`() {
+		func place(_ id: String, _ latitude: String = "35.5", _ more: [String] = []) -> [String] {
+			alarm(id, "19760401T005545Z", "X-APPLE-PROXIMITY:ARRIVE", "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-APPLE-RADIUS=100;X-TITLE=S:geo:\(latitude),139.5").dropLast() + more + ["END:VALARM"]
+		}
+		func text(_ title: String, _ alarms: [String]) -> String { ics("a", ["SUMMARY:\(title)"] + alarms) }
+		let base = text("A", place("p")), mine = text("A", place("p", "35.5", ["ACKNOWLEDGED:20261228T080500Z"]) + alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=SNOOZE:p"))
+		let titled = TaskDocument(merge(base: base, local: mine, remote: text("B", place("p"))).text ?? "")
+		#expect(titled.title == "B" && titled.alarms.count == 2 && titled.alarms.contains { value($0, "ACKNOWLEDGED") != nil })
+		for replaced in [text("A", place("q", "36.5")), text("A", [])] {
+			for (local, remote) in [(mine, replaced), (replaced, mine)] {
+				let merged = merge(base: base, local: local, remote: remote)
+				#expect(TaskDocument(merged.text ?? "").alarms.map(\.alarmID) == TaskDocument(replaced).alarms.map(\.alarmID) && merged.alternatives.isEmpty)
+			}
+		}
+		var document = TaskDocument(mine)
+		document.setPlaceAlert(nil)
+		#expect(document.alarms.isEmpty)
+	}
+
+	@Test func `引用符の付いた書き方も読み、項目どうしの関係は書き換えない`() {
+		var copy = TaskDocument(ics("a", timed + ["RELATED-TO:o"] + alarm("o") + alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=\"SNOOZE\":o")))
+		copy.renew(uid: "b")
+		#expect(copy.alarms[1].snoozedID == copy.alarms[0].alarmID && copy.value("RELATED-TO") == "o")
+	}
 }

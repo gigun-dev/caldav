@@ -82,6 +82,7 @@ export {
 	applyReopen,
 	patchVTodoFields,
 	shiftAbsoluteAlarmTriggers,
+	removeSnoozeAlarms,
 	removeDueAnchoredAlarmTriggers,
 	upsertProximityAlarm,
 	removeProximityAlarms,

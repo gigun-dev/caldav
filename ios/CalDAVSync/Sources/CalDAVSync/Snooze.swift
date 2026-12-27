@@ -58,20 +58,26 @@ public enum Snooze: String, CaseIterable, Sendable {
 
 extension [TaskDocument.Line] {
 	var alarmID: String? { first { $0.name == "UID" }?.value }
+	/// 通知から元の `VALARM` を探すための目印。番号がなければ中身で見分ける。番号のない通知が 2 つあるとき、まだ鳴っていない方を止めないため。
+	var alarmKey: String { alarmID ?? filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") }
 	/// 後で知らせるために足した通知(RFC 9074 §7)なら、元の通知の番号。
-	var snoozedID: String? { first { $0.name == "RELATED-TO" && $0.parameter("RELTYPE")?.uppercased() == "SNOOZE" }?.value }
+	var snoozedID: String? { first(where: \.isSnooze)?.value }
+}
+
+extension TaskDocument.Line {
+	var isSnooze: Bool { name == "RELATED-TO" && parameter("RELTYPE")?.trimmingCharacters(in: ["\""]).uppercased() == "SNOOZE" }
 }
 
 extension TaskDocument {
 	/// 鳴った通知を確認済みにし、知らせ直す通知を足す(RFC 9074 §7)。純正と同じく、期日は変えない。
-	mutating func snooze(alarm id: String?, until date: Date, now: Date) {
+	mutating func snooze(alarm key: String?, until date: Date, now: Date) {
 		var alarms = alarms
 		var original: String?
-		if let rung = alarms.firstIndex(where: { $0.alarmID == id }) {
+		if let rung = alarms.firstIndex(where: { $0.alarmKey == key }) {
 			// 知らせ直したものをもう一度後にするときも、元の通知を指す。
 			original = alarms[rung].snoozedID
 			if original == nil {
-				if id == nil { alarms[rung].insert(Line("UID:\(UUID().uuidString)"), at: 1) }
+				if alarms[rung].alarmID == nil { alarms[rung].insert(Line("UID:\(UUID().uuidString)"), at: 1) }
 				original = alarms[rung].alarmID
 			}
 		}
@@ -92,6 +98,12 @@ extension TaskDocument {
 
 	/// 知らせ直す約束は、その回の期日に対するもの。期日を変えたか次の回へ進んだら、残さない。
 	mutating func removeSnoozes() { setAlarms(alarms.filter { $0.snoozedID == nil }) }
+
+	/// 元の通知を消したか替えたときに、それを後にした約束も消す。
+	mutating func removeOrphanSnoozes() {
+		let ids = Set(alarms.compactMap(\.alarmID))
+		setAlarms(alarms.filter { $0.snoozedID.map(ids.contains) ?? true })
+	}
 }
 
 extension TaskDocument {
