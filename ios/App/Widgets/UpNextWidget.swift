@@ -4,7 +4,7 @@ import WidgetKit
 
 struct UpNextWidget: Widget {
 	var body: some WidgetConfiguration {
-		AppIntentConfiguration(kind: "upNext", intent: SelectCalendars.self, provider: UpNextProvider()) { UpNextView(entry: $0) }
+		AppIntentConfiguration(kind: "upNext", intent: SelectCalendars.self, provider: UpNextProvider(showsNow: true)) { UpNextView(entry: $0) }
 			.configurationDisplayName("次はこちら")
 			.description("今後の予定とミーティングの最新情報を表示します。")
 			.supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLargePortrait])
@@ -23,6 +23,9 @@ struct UpNextEntry: TimelineEntry {
 }
 
 struct UpNextProvider: AppIntentTimelineProvider {
+	/// 大と特大に、現在時刻の線があるか。
+	let showsNow: Bool
+
 	func placeholder(in context: Context) -> UpNextEntry { Self.sample }
 
 	func snapshot(for configuration: SelectCalendars, in context: Context) async -> UpNextEntry {
@@ -31,10 +34,10 @@ struct UpNextProvider: AppIntentTimelineProvider {
 		return Self.entries(schedule, configuration, at: [.now])[0]
 	}
 
-	/// 時間割は現在時刻の線があるので 5 分ごとに、小と中は見せるものが変わるときだけ描く。
+	/// 時間割は現在時刻の線があるので 5 分ごとに、ほかは見せるものが変わるときだけ描く。
 	/// 使い切ると iOS が次を求めに来る。書いた日を過ぎたら、アプリが書き直すまで変わらないので求めさせない。
 	func timeline(for configuration: SelectCalendars, in context: Context) async -> Timeline<UpNextEntry> {
-		let now = Date.now, hasTimetable = context.family != .systemSmall && context.family != .systemMedium
+		let now = Date.now, hasTimetable = showsNow && context.family != .systemSmall && context.family != .systemMedium
 		let written = Self.schedule
 		guard let schedule = written, now < schedule.end else { return Timeline(entries: Self.entries(written, configuration, at: [now]), policy: .never) }
 		let end = min(now.addingTimeInterval(hasTimetable ? 6 * 3600 : 48 * 3600), schedule.end)

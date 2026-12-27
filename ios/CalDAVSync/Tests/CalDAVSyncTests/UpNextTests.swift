@@ -30,6 +30,7 @@ import Testing
 			case .event(let event, _, let showsLocation): event.title + (showsLocation ? "@" : "")
 			case .others(let events): "他\(events.count)件"
 			case .heading(let date): "\(calendar.component(.day, from: date))日"
+			case .nothing: "なし"
 			}
 		}
 	}
@@ -70,6 +71,42 @@ import Testing
 		let large = upNext.columns(hours: 4 ... 7), tall = upNext.columns(hours: 8 ... 12)
 		#expect([large.left.hours, large.right.hours] == scene.large)
 		#expect([tall.left.hours, tall.right.hours] == scene.tall)
+	}
+
+	private struct ListScene: CustomTestStringConvertible {
+		let testDescription: String, events: [String], large: [String], tall: [String]
+	}
+
+	private static let holiday = "元日 5~6"
+	private static let halfHours = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"].enumerated().map { i, name in
+		"\(name) 0.\(11 + i / 2):\(i % 2 * 30)~0.\(11 + (i + 1) / 2):\((i + 1) % 2 * 30)"
+	}
+	private static let listScenes: [ListScene] = [
+		ListScene(testDescription: "明日の終日が2件", events: ["創立 0~1", "朝会 0.9:30~0.10:00", "定例 0.10:00~0.11:00", "設計 0.10:30~0.12:00", "昼食 0.12:00~0.13:00", "歯医者 0.16:30~0.17:30", "A 1~2", "B 1~2", "明日1 1.9:00~1.10:00", "明日2 1.11:00~1.13:00", "五日後 5.10:00~5.11:00", "旅行 5.23:20~7.8:40", holiday],
+			large: ["27日", "終日 創立", "設計", "昼食", "歯医者", "28日", "2件の終日", "明日1", "他1件"],
+			tall: ["27日", "終日 創立", "設計", "昼食", "歯医者", "28日", "終日 A", "終日 B", "明日1", "明日2", "1日", "終日 元日", "五日後", "旅行"]),
+		ListScene(testDescription: "今日は空で、7日先まで", events: ["明日 1.9:00~1.10:00", "三日後 3.10:00~3.11:00", "七日後 7.10:00~7.11:00", "八日後 8.10:00~8.11:00"],
+			large: ["27日", "なし", "28日", "明日", "30日", "三日後", "3日", "七日後"], tall: ["27日", "なし", "28日", "明日", "30日", "三日後", "3日", "七日後"]),
+		ListScene(testDescription: "今日だけで埋まる", events: halfHours + ["明日 1.9:00~1.10:00"],
+			large: ["27日", "a", "b", "c", "d", "e", "f", "他7件"], tall: ["27日", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]),
+		ListScene(testDescription: "終日が3件以上なら、空いていても畳む", events: ["A 0~1", "B 0~1", "C 0~1", "昼 0.12:00~0.13:00", "D 1~2", "E 1~2", "F 1~2", "G 1~2", holiday],
+			large: ["27日", "3件の終日", "昼", "28日", "4件の終日", "1日", "終日 元日"], tall: ["27日", "3件の終日", "昼", "28日", "4件の終日", "1日", "終日 元日"]),
+		ListScene(testDescription: "2件の終日は、日ごとに畳むか決める", events: ["A 0~1", "B 0~1", "a 0.12:00~0.13:00", "b 0.13:00~0.14:00", "C 1~2", "D 1~2", "c 1.12:00~1.13:00", "d 1.13:00~1.14:00", "E 2~3", "F 2~3", "e 2.12:00~2.13:00", "f 2.13:00~2.14:00"],
+			large: ["27日", "終日 A", "終日 B", "a", "b", "28日", "2件の終日", "c", "d"],
+			tall: ["27日", "終日 A", "終日 B", "a", "b", "28日", "終日 C", "終日 D", "c", "d", "29日", "2件の終日", "e", "f"]),
+		ListScene(testDescription: "畳めば入る日", events: ["A 0~1", "B 0~1", "C 1~2", "D 1~2", "g 1.12:00~1.13:00", "h 1.13:00~1.14:00", "i 1.14:00~1.15:00", "j 1.15:00~1.16:00"] + halfHours.prefix(6),
+			large: ["27日", "2件の終日", "a", "b", "c", "d", "e", "f"], tall: ["27日", "終日 A", "終日 B", "a", "b", "c", "d", "e", "f", "28日", "2件の終日", "g", "h", "他2件"]),
+		ListScene(testDescription: "次の日は件数だけ", events: ["A 0~1", "B 0~1", "明日 1.12:00~1.13:00", "明後日 2.12:00~2.13:00"] + halfHours.prefix(4),
+			large: ["27日", "終日 A", "終日 B", "a", "b", "c", "d", "28日", "他1件"], tall: ["27日", "終日 A", "終日 B", "a", "b", "c", "d", "28日", "明日", "29日", "明後日"]),
+		ListScene(testDescription: "次の日は終日だけ", events: ["A 0~1", "B 0~1", "C 1~2", "明日 1.12:00~1.13:00", "明後日 2.12:00~2.13:00"] + halfHours.prefix(4),
+			large: ["27日", "終日 A", "終日 B", "a", "b", "c", "d", "28日", "終日 C"], tall: ["27日", "終日 A", "終日 B", "a", "b", "c", "d", "28日", "終日 C", "明日", "29日", "明後日"]),
+	]
+
+	/// 高さは、402 pt 幅の iPhone の大と縦長の特大。
+	@Test(arguments: listScenes) private func `「リスト」も純正と同じものを出す`(scene: ListScene) {
+		let upNext = Self.upNext(scene.events, at: (10, 26))
+		#expect(Self.text(upNext.list(height: 332.6)) == scene.large)
+		#expect(Self.text(upNext.list(height: 533.3)) == scene.tall)
 	}
 
 	@Test func `入らない予定は件数で出し、範囲をまたぐ予定は切って両方の列に出す`() {

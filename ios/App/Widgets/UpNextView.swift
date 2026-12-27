@@ -15,18 +15,13 @@ struct UpNextView: View {
 				case .systemSmall, .systemMedium: Rows(upNext: upNext, tints: tints, isWide: family == .systemMedium)
 				default: Timetable(upNext: upNext, tints: tints, hours: family == .systemLarge ? 4 ... 7 : 8 ... 12)
 				}
-			case .noAccount: note("アプリを開いて、アカウントを追加してください")
-			case .expired: note("アプリを開くと、最新の予定が表示されます")
+			case .noAccount, .expired: WidgetNote(content: entry.content)
 			}
 		}
 		// 行の数と時間割の高さが決まっているので、文字の大きさは変えない。
 		.dynamicTypeSize(.large)
 		.widgetURL(WidgetLink.today)
 		.containerBackground(.background, for: .widget)
-	}
-
-	private func note(_ text: LocalizedStringKey) -> some View {
-		Text(text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
 	}
 }
 
@@ -36,6 +31,7 @@ private struct Rows: View {
 	let upNext: UpNext
 	let tints: [String: Color]
 	let isWide: Bool
+	private let metrics = UpNext.Metrics.upNext
 
 	var body: some View {
 		GeometryReader { geometry in
@@ -56,9 +52,9 @@ private struct Rows: View {
 	}
 
 	private func stack(_ rows: [UpNext.Row]) -> some View {
-		VStack(alignment: .leading, spacing: UpNext.spacing) {
+		VStack(alignment: .leading, spacing: metrics.spacing) {
 			ForEach(rows.enumerated(), id: \.offset) { index, row in
-				content(row).frame(height: row.height).padding(.top, index > 0 && row.isHeading ? UpNext.spacing : 0)
+				content(row).frame(height: metrics.height(row)).padding(.top, index > 0 && row.isHeading ? metrics.gap : 0)
 			}
 		}
 	}
@@ -75,12 +71,9 @@ private struct Rows: View {
 		case .event(let event, let day, let showsLocation): EventRow(event: event, day: day, showsLocation: showsLocation, tint: tints[event.list] ?? .blue)
 		case .others(let events): Others(events: events, tints: tints)
 		case .heading(let date): Heading(date: date, now: upNext.now)
+		case .nothing: EmptyView()
 		}
 	}
-}
-
-private extension UpNext.Row {
-	var isHeading: Bool { if case .heading = self { true } else { false } }
 }
 
 private struct EventRow: View {
@@ -265,94 +258,5 @@ private struct Today: View {
 		}
 		.accessibilityElement(children: .ignore)
 		.accessibilityLabel(date.formatted(.dateTime.month().day().weekday(.wide)))
-	}
-}
-
-private struct Heading: View {
-	let date: Date
-	let now: Date
-
-	var body: some View {
-		let isTomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now).map { Calendar.current.isDate($0, inSameDayAs: date) } ?? false
-		Text(isTomorrow ? "明日" : date.formatted(.dateTime.month().day().weekday(.wide))).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1).frame(height: 12)
-	}
-}
-
-private struct AllDayPill: View {
-	let event: EventOccurrence
-	let tint: Color
-	let size: Double
-
-	var body: some View {
-		EventLink(event: event) {
-			HStack(spacing: 4) {
-				Icons(events: [event], tints: [event.list: tint], size: size + 3)
-				Text(event.displayTitle).font(.system(size: size, weight: .semibold)).foregroundStyle(tint.readable(0.4)).lineLimit(1)
-				Spacer(minLength: 0)
-			}
-			.padding(.leading, 1)
-			.frame(maxHeight: .infinity)
-			.background(tint.opacity(0.1), in: .capsule)
-		}
-		.accessibilityLabel("\(event.displayTitle)、終日")
-	}
-}
-
-private struct AllDayCount: View {
-	let events: [EventOccurrence]
-	let tints: [String: Color]
-	let size: Double
-
-	var body: some View {
-		HStack(spacing: 4) {
-			Icons(events: events, tints: tints, size: size + 3)
-			ViewThatFits(in: .horizontal) {
-				Text("\(events.count)件の終日の予定")
-				Text("\(events.count)件の終日")
-			}
-			.font(.system(size: size, weight: .semibold)).lineLimit(1)
-		}
-		.padding(.leading, 1)
-	}
-}
-
-/// 終日の予定の丸い印。3 つまで重ねる。
-private struct Icons: View {
-	let events: [EventOccurrence]
-	let tints: [String: Color]
-	let size: Double
-
-	var body: some View {
-		HStack(spacing: -size * 0.4) {
-			ForEach(events.prefix(3)) { event in
-				Image(systemName: "calendar").font(.system(size: size * 0.5, weight: .bold)).foregroundStyle(.white)
-					.frame(width: size, height: size).background(tints[event.list] ?? .blue, in: .circle).widgetAccentable()
-			}
-		}
-		.accessibilityHidden(true)
-	}
-}
-
-/// 「その他 N 件の予定」。左の線はカレンダーの色で、3 本まで。
-private struct Others: View {
-	let events: [EventOccurrence]
-	let tints: [String: Color]
-
-	var body: some View {
-		let lists = events.map(\.list).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-		HStack(spacing: 2.5) {
-			ForEach(lists.prefix(3), id: \.self) { Capsule().fill(tints[$0] ?? .blue).frame(width: 2.5, height: 12).widgetAccentable() }
-			Text("その他\(events.count)件の予定").font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 1)
-		}
-		.padding(.leading, 2)
-	}
-}
-
-private struct EventLink<Label: View>: View {
-	let event: EventOccurrence
-	@ViewBuilder let label: Label
-
-	var body: some View {
-		if let url = WidgetLink.url(event: event) { Link(destination: url) { label } } else { label }
 	}
 }
