@@ -294,6 +294,7 @@ extension TaskDocument {
 
 	/// 期日と同じ時刻の通知を、期日に合わせて動かす。場所の通知や、別の時刻に付けた通知には触らない。
 	private mutating func moveAlarm(from old: Due?, to new: Due?) {
+		removeSnoozes()
 		func trigger(_ due: Due?) -> String? { due.flatMap { $0.hasTime ? Self.utc($0.date) : nil } }
 		var alarms = alarms
 		// 同じ通知が重なっていることがあるので、すべて動かす(docs/modeling/06)。

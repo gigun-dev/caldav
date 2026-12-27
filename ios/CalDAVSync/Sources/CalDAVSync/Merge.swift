@@ -1,6 +1,6 @@
 /// 競合を比べる単位。規則は docs/modeling/17「競合」、例は test/fixtures/client-sync/merge.json。
 public enum FieldGroup: String, CaseIterable, Sendable {
-	case title, notes, location, schedule, place, url, completion, priority, order
+	case title, notes, location, schedule, snooze, place, url, completion, priority, order
 
 	var names: Set<String> {
 		switch self {
@@ -11,6 +11,8 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 		// 日時は組で扱う。片方の DTSTART ともう片方の DUE を混ぜると、開始が期日より後になりうる。
 		// 時刻の通知(VALARM)も、期日と同じ時刻に付くのでこの組に含める。プロパティではないので、ここには書けない。
 		case .schedule: ["DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
+		// 通知の確認と、後で知らせる通知。
+		case .snooze: []
 		// 場所の通知だけの組。
 		case .place: []
 		case .url: ["URL"]
@@ -24,7 +26,7 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 	var isContent: Bool {
 		switch self {
 		case .title, .notes, .location, .schedule, .place, .url: true
-		case .completion, .priority, .order: false
+		case .snooze, .completion, .priority, .order: false
 		}
 	}
 }
@@ -66,6 +68,8 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	for group in FieldGroup.allCases {
 		let (bv, lv, rv) = (b.compared(group), l.compared(group), r.compared(group))
 		guard !sameBytes(lv, bv), !sameBytes(lv, rv) else { continue }
+		// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。両方を戻すと、変える前の通知が鳴る。
+		if group == .snooze, !sameBytes(r.compared(.schedule), l.compared(.schedule)) { continue }
 		let lines = l.taskLines(group.names)
 		result.replace(group.names, with: lines)
 		result.addTimeZones(from: l, usedBy: lines)
@@ -96,22 +100,23 @@ extension TaskDocument {
 		sorted(properties(group.names)) + sorted(alarms(group).map { $0.map(\.logical).joined(separator: "\n") })
 	}
 
-	/// 他の端末で通知を確認しただけ(`ACKNOWLEDGED`)では、日時を変えたことにしない。
+	/// 通知を確認しただけ(`ACKNOWLEDGED`)か、後で知らせることにしただけでは、日時を変えたことにしない。
 	fileprivate func compared(_ group: FieldGroup) -> [String] {
-		sorted(properties(group.names)) + sorted(alarms(group).map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
+		if group == .snooze { return sorted(alarms(group).map { $0.map(\.logical).joined(separator: "\n") }) }
+		return sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map { $0.filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") })
 	}
 
 	fileprivate func alarms(_ group: FieldGroup) -> [[Line]] {
 		switch group {
-		case .schedule: alarms.filter { !$0.isPlaceAlarm }
+		case .schedule, .snooze: alarms.filter { !$0.isPlaceAlarm }
 		case .place: alarms.filter(\.isPlaceAlarm)
 		default: []
 		}
 	}
 
 	fileprivate mutating func setAlarms(_ new: [[Line]], of group: FieldGroup) {
-		guard group == .schedule || group == .place else { return }
-		setAlarms(alarms(group == .schedule ? .place : .schedule) + new)
+		guard [.schedule, .snooze, .place].contains(group) else { return }
+		setAlarms(alarms(group == .place ? .schedule : .place) + new)
 	}
 
 	private func sorted(_ values: [String]) -> [String] { values.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }

@@ -32,7 +32,7 @@
 
 import type { Component } from "../structure/types";
 import { removeProperty, upsertProperty } from "../structure/edit";
-import { applyCompletion, shiftAbsoluteAlarmTriggers } from "./vtodo-patch";
+import { applyCompletion, removeSnoozeAlarms, shiftAbsoluteAlarmTriggers } from "./vtodo-patch";
 import type { NowStamp } from "./vtodo-stamp";
 import { allProps, firstProp, isCalDateTime, parseDateOrDateTime, rawValue } from "./helpers";
 import type { CalDate } from "../values/cal-date";
@@ -121,7 +121,8 @@ export function buildCompletionSnapshot(masterVtodo: Component, ids: CompletionS
 	// 変えた」ことになりロスレス方針(edit.ts の upsertProperty コメント)に反する。iOS 由来の
 	// VALARM は常に両方持つ(fixture 参照)が、将来サーバー生成 VALARM 等に UID しか無い/
 	// どちらも無いケースが来ても壊れないよう、存在確認してから upsert する防御的な書き方にする。
-	const components = out.components.map((c) => {
+	// 後で知らせる通知は写さない。元の通知の番号を指しているので、番号を替えた控えでは宙に浮く。
+	const components = removeSnoozeAlarms(out).components.map((c) => {
 		if (c.name !== "VALARM") return c;
 		const id = ids.nextAlarmUid(); // 1 VALARM につき1回だけ呼ぶ(UID と X-WR-ALARMUID で使い回す)。
 		let alarm = c;
