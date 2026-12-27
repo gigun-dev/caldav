@@ -73,10 +73,34 @@ private func text(_ store: TaskStore) async throws -> String { try #require(try 
 		#expect(try await plan(store, at: "20261229T095400").first?.date == date("20261229T100000"))
 	}
 
-	@Test func `日時で決めた通知を後にしても、写した回で 2 度鳴らさない`() async throws {
-		let store = try await makeStore(event(times("20261228T100000", "20261228T110000") + ["RRULE:FREQ=DAILY;COUNT=3"] + alarm("o", ";VALUE=DATE-TIME:20261229T000000Z") + alarm("p", ";VALUE=DATE-TIME:20261229T010500Z")))
+	/// 9:00 と 9:30 に 1 度だけ鳴る。
+	private let fixed = event(times("20261228T100000", "20261228T110000") + ["RRULE:FREQ=DAILY;COUNT=3"] + alarm("o", ";VALUE=DATE-TIME:20261229T000000Z") + alarm("p", ";VALUE=DATE-TIME:20261229T003000Z"))
+
+	@Test func `日時で決めた通知を後にしても、もう 1 つは同じ回のものとして 1 度だけ鳴る`() async throws {
+		let store = try await makeStore(fixed)
 		try await snooze(store, after: "20261228T120000", pressed: "20261229T090000")
-		#expect(try await plan(store, at: "20261229T090000").map(\.date) == [date("20261229T090900"), date("20261229T100500")])
+		let next = try await plan(store, at: "20261229T090000")
+		#expect(next.map(\.date) == [date("20261229T090900"), date("20261229T093000")] && next.map(\.start) == [date("20261229T100000"), date("20261229T100000")])
+		// 元の予定の方を止める。その回を消しても、次の回のものとして鳴り直さない。
+		let alarms = TaskDocument(try await text(store)).alarms(in: "VEVENT")
+		#expect(alarms.map(\.count) == [2, 1] && alarms[0].map { alarm in alarm.contains { $0.name == "ACKNOWLEDGED" } } == [true, false] && alarms[1][0].snoozedID == "o")
+	}
+
+	@Test func `日時で決めた通知に番号がなくても、元の予定の通知を指す`() async throws {
+		let store = try await makeStore(fixed.replacing("UID:o\r\n", with: ""))
+		try await snooze(store, after: "20261228T120000", pressed: "20261229T090000")
+		let alarms = TaskDocument(try await text(store)).alarms(in: "VEVENT")
+		#expect(alarms[0][0].alarmID != nil && alarms[1][0].snoozedID == alarms[0][0].alarmID && alarms[0][0].contains { $0.name == "ACKNOWLEDGED" })
+	}
+
+	@Test func `1 回だけ変えても、日時で決めた通知は 1 度だけ鳴る`() async throws {
+		let occurrence = try #require(CalendarEvent(fixed, device: tokyo)?.occurrences(in: DateInterval(start: date("20261229T100000"), duration: 1), href: href, list: list).first)
+		var draft = try #require(EventDraft(occurrence, text: fixed, device: tokyo))
+		draft.details.title = "B"
+		let store = try await makeStore(fixed)
+		try await store.apply(draft.saving(.this, now: date("20261228T120000")))
+		let next = try await plan(store, at: "20261228T120000", limit: 9)
+		#expect(next.map(\.date) == [date("20261229T090000"), date("20261229T093000")] && next.map(\.title) == ["B", "B"])
 	}
 
 	@Test func `その回がなくなっていたか書けないカレンダーなら、何もしない`() async throws {

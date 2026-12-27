@@ -155,8 +155,9 @@ struct CalendarEvent: Sendable {
 		for alarm in master.alarms where alarm.isAbsolute {
 			guard let date = alarm.date(start: nil, end: nil, calendar: .gregorian(device)), date > span.start, date <= span.end else { continue }
 			// 知らせた後で最初に始まる回を指す。除いた回を指すと、押しても開けない。繰り返しで残りの回がなければ鳴らさない。
-			let starts = starts(from: date, until: date.addingTimeInterval(400 * 86400))
-			if let start = starts.filter({ $0 >= date }).min() ?? (isRecurring ? nil : starts.max()) { found += alerts(master, [alarm], start: start) }
+			// 回ごとに変えたものも数える。飛ばすと、その回の知らせが次の回のものになる。
+			let coming = starts(from: date, until: date.addingTimeInterval(400 * 86400)).map { ($0, master) } + changed.values.filter { !$0.isCancelled }.map { ($0.start.date, $0) }
+			if let (start, version) = coming.filter({ $0.0 >= date }).min(by: { $0.0 < $1.0 }) ?? (isRecurring ? nil : coming.max { $0.0 < $1.0 }) { found += alerts(version, [alarm], start: start) }
 		}
 		let relative = master.alarms.filter { !$0.isAbsolute }, length = Double(master.days) * 86400 + master.seconds
 		let reach = relative.map { $0.reach(length: length) }

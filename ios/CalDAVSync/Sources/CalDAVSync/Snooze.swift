@@ -68,9 +68,12 @@ extension [TaskDocument.Line] {
 	var alarmID: String? { first { $0.name == "UID" }?.value }
 	/// 通知から元の `VALARM` を探すための目印。番号がなければ中身で見分ける。番号のない通知が 2 つあるとき、まだ鳴っていない方を止めないため。
 	var alarmKey: String { alarmID ?? filter { $0.name != "ACKNOWLEDGED" }.map(\.logical).joined(separator: "\n") }
-	var isAbsolute: Bool { first { $0.name == "TRIGGER" }.map { !$0.value.uppercased().contains("P") } ?? false }
 	/// 後で知らせるために足した通知(RFC 9074 §7)なら、元の通知の番号。
 	var snoozedID: String? { first(where: \.isSnooze)?.value }
+	mutating func acknowledge(_ now: Date) {
+		removeAll { $0.name == "ACKNOWLEDGED" }
+		insert(.init("ACKNOWLEDGED:\(TaskDocument.utc(now))"), at: count - 1)
+	}
 }
 
 extension TaskDocument.Line {
@@ -88,10 +91,7 @@ extension TaskDocument {
 			if let id = alarms[rung].snoozedID ?? alarms[rung].alarmID { original = id } else { alarms[rung].insert(Line("UID:\(original)"), at: 1) }
 		}
 		alarms.removeAll { $0.snoozedID == original }
-		for i in alarms.indices where alarms[i].alarmID == original {
-			alarms[i].removeAll { $0.name == "ACKNOWLEDGED" }
-			alarms[i].insert(Line("ACKNOWLEDGED:\(Self.utc(now))"), at: alarms[i].count - 1)
-		}
+		for i in alarms.indices where alarms[i].alarmID == original { alarms[i].acknowledge(now) }
 		let new = UUID().uuidString
 		alarms.append(["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER;VALUE=DATE-TIME:\(Self.utc(date))", "UID:\(new)",
 			"RELATED-TO;RELTYPE=SNOOZE:\(original)", "X-WR-ALARMUID:\(new)", "END:VALARM"].map { Line($0) })

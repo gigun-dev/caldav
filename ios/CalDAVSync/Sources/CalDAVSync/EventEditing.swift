@@ -232,21 +232,33 @@ private struct EventParts {
 		var event = one.events[master]
 		event.replace(["RRULE", "RDATE", "EXDATE", "EXRULE"], with: [])
 		event.replace(["RECURRENCE-ID"], with: [id])
+		// 日時で決めた通知は、繰り返しても 1 度しか鳴らない。写すと、元の予定の分と合わせて 2 度鳴る。
+		event.setAlarms(events[master].alarms.filter { !ringsOnce($0) })
 		return event
 	}
 
 	/// 通知を後にする。純正と同じく、繰り返しならその回だけを別にする。元の予定に足すと、ほかの回の通知と見分けられない。
 	mutating func snooze(_ key: Date, isRecurring: Bool, alarm: String?, until date: Date, now: Date) {
-		var target = index(of: key)
-		if target == nil, let master, isRecurring, var event = detached(key) {
-			// 日時で決めた通知は、元の予定で 1 度だけ鳴る。鳴ったもの以外を写すと、2 度鳴る。
-			event.setAlarms(events[master].alarms.filter { $0.alarmKey == alarm || !$0.isAbsolute })
-			target = events.count
-			events.append(event)
+		guard isRecurring else {
+			if let target = index(of: key) ?? master { events[target].snooze(alarm: alarm, until: date, now: now) }
+			return
 		}
-		guard let target = target ?? master else { return }
-		events[target].snooze(alarm: alarm, until: date, now: now)
+		if index(of: key) == nil, let event = detached(key) { events.append(event) }
+		guard let target = index(of: key) else { return }
+		var original = alarm
+		// 日時で決めた通知は元の予定にあり、ほかの端末もそこを見て止める。後で知らせる通知は、その回に足す。
+		if let master, let i = events[master].alarms.firstIndex(where: { $0.alarmKey == alarm && ringsOnce($0) }) {
+			var alarms = events[master].alarms
+			if alarms[i].alarmID == nil { alarms[i].insert(Line("UID:\(UUID().uuidString)"), at: 1) }
+			alarms[i].acknowledge(now)
+			original = alarms[i].alarmID
+			events[master].setAlarms(alarms)
+			events[master].touch(now)
+		}
+		events[target].snooze(alarm: original, until: date, now: now)
 	}
+
+	private func ringsOnce(_ alarm: [Line]) -> Bool { Alarm(alarm, device: device)?.isAbsolute == true }
 
 	mutating func removeOne(_ key: Date, now: Date) {
 		events = events.filter { self.key($0) != key }
