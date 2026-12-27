@@ -18,11 +18,9 @@ struct CalendarView: View {
 	@State private var today = Date.now
 	private let days = DayIndex()
 
-	private static let hiddenKey = "hiddenCalendars"
-
 	init(account: Account, showReminders: @escaping () -> Void, enterPassword: @escaping () -> Void, setNotifications: @escaping () -> Void) {
 		(self.account, self.showReminders, self.enterPassword, self.setNotifications) = (account, showReminders, enterPassword, setNotifications)
-		_model = State(initialValue: CalendarModel(store: account.store, hidden: Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? [])))
+		_model = State(initialValue: CalendarModel(store: account.store, hidden: account.hiddenCalendars))
 	}
 
 	var body: some View {
@@ -54,8 +52,9 @@ struct CalendarView: View {
 	}
 
 	private func setHidden(_ hidden: Set<String>) {
-		UserDefaults.standard.set(hidden.sorted(), forKey: Self.hiddenKey)
+		account.hiddenCalendars = hidden
 		Task { await model.setHidden(hidden) }
+		Task { await account.updateWidgets() }
 	}
 }
 

@@ -19,7 +19,7 @@ import Testing
 		tasks["done"] = ics("done", "SUMMARY:済み", "STATUS:COMPLETED", "X-APPLE-SORT-ORDER:1")
 		tasks["cancelled"] = ics("cancelled", "SUMMARY:中止", "STATUS:CANCELLED", "X-APPLE-SORT-ORDER:2")
 		let store = try await self.store(tasks)
-		#expect(try await store.writeWidgetContent())
+		#expect(try await store.writeWidgetContent(nil))
 		let found = try #require(content?.lists.first)
 		#expect(found.name == "買い物" && found.color == "#FF0000" && found.isWritable && found.count == 15 && found.hasClosed)
 		#expect(found.rows.map(\.title) == (10 ..< 22).map { "項目\($0)" })
@@ -28,20 +28,20 @@ import Testing
 	@Test func `タスクを置けない場所は出さず、変わらなければ書き直さない`() async throws {
 		defer { try? FileManager.default.removeItem(at: file) }
 		let store = try await self.store(["a": ics("a", "SUMMARY:A")], in: [TaskList(href: list, name: "T"), TaskList(href: "/dav/calendars/u/cal/", name: "C", holdsTasks: false, holdsEvents: true)])
-		#expect(try await store.writeWidgetContent())
+		#expect(try await store.writeWidgetContent(nil))
 		#expect(content?.lists.map(\.href) == [list] && content?.lists.first?.hasClosed == false)
-		#expect(try await store.writeWidgetContent() == false)
+		#expect(try await store.writeWidgetContent(nil) == false)
 		try await store.complete(list + "a.ics", now: now)
-		#expect(try await store.writeWidgetContent())
+		#expect(try await store.writeWidgetContent(nil))
 		#expect(content?.lists.first?.count == 0 && content?.lists.first?.rows == [] && content?.lists.first?.hasClosed == true)
 	}
 
 	@Test func `アカウントを消した後は、残った処理が呼んでも書かない`() async throws {
 		let store = try await self.store(["a": ics("a", "SUMMARY:A")])
-		_ = try await store.writeWidgetContent()
+		_ = try await store.writeWidgetContent(nil)
 		await store.removeWidgetContent()
 		#expect(content == nil)
-		#expect(try await store.writeWidgetContent() == false)
+		#expect(try await store.writeWidgetContent(nil) == false)
 		#expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
 	}
 
@@ -49,12 +49,12 @@ import Testing
 	func `繰り返しは、見せた回だけを済ませる`(schedule: [String]) async throws {
 		defer { try? FileManager.default.removeItem(at: file) }
 		let store = try await self.store(["a": ics("a", ["SUMMARY:A"] + schedule + ["RRULE:FREQ=DAILY"])]), href = list + "a.ics"
-		_ = try await store.writeWidgetContent()
+		_ = try await store.writeWidgetContent(nil)
 		let shown = try #require(content?.lists.first?.rows.first)
 		#expect(shown.href == href && shown.occurrence?.hasPrefix("20261229") == true)
 		// 描き直しが間に合わず、同じ丸を 2 度押されることがある。
 		for _ in 0 ..< 2 { try await store.complete(href, occurrence: shown.occurrence, now: now) }
-		_ = try await store.writeWidgetContent()
+		_ = try await store.writeWidgetContent(nil)
 		#expect(content?.lists.first?.rows.first?.occurrence?.hasPrefix("20261230") == true)
 	}
 
@@ -63,12 +63,39 @@ import Testing
 		let store = try await self.store(["a": ics("a", "SUMMARY:A")]), href = list + "a.ics"
 		func isCompleted() async throws -> Bool { TaskDocument(try #require(try await store.item(href)?.current)).isCompleted }
 		try await store.replaceLists([TaskList(href: list, name: "T", isWritable: false)])
-		_ = try await store.writeWidgetContent()
+		_ = try await store.writeWidgetContent(nil)
 		#expect(content?.lists.first?.isWritable == false)
 		try await store.complete(href, occurrence: nil, now: now)
 		#expect(try await !isCompleted())
 		try await store.replaceLists([TaskList(href: list, name: "T")])
 		try await store.complete(href, occurrence: nil, now: now)
 		#expect(try await isCompleted())
+	}
+
+	@Test func `今日から14日分の予定を、隠したカレンダーの分も書く`() async throws {
+		defer { try? FileManager.default.removeItem(at: file) }
+		let shown = "/dav/calendars/u/a/", hidden = "/dav/calendars/u/b/"
+		let store = try await self.store([:], in: [TaskList(href: shown, name: "仕事", color: "#FF0000", holdsTasks: false, holdsEvents: true), TaskList(href: hidden, name: "家", holdsTasks: false, holdsEvents: true)])
+		try await store.restore(shown + "1.ics", text: vevent("SUMMARY:毎日", "DTSTART;TZID=Asia/Tokyo:20261201T100000", "DTEND;TZID=Asia/Tokyo:20261201T110000", "RRULE:FREQ=DAILY"), in: shown)
+		try await store.restore(hidden + "2.ics", text: vevent("SUMMARY:終日", "DTSTART;VALUE=DATE:20261228"), in: hidden)
+		let library = EventLibrary(store: store), today = date("20261227T092500")
+		let schedule = try await library.widgetSchedule(hidden: [hidden], now: today, device: tokyo)
+		#expect(try await store.writeWidgetContent(schedule))
+		let found = try #require(content?.schedule)
+		#expect(found == schedule && found.calendars.map(\.isHidden) == [false, true] && found.end == date("20270110"))
+		#expect(found.events(in: [shown], device: tokyo).count == 14)
+		#expect(found.events(in: [hidden], device: tokyo).map(\.start) == [date("20261228")])
+		// 同じ日のうちは、書き直さない。
+		let later = try await library.widgetSchedule(hidden: [hidden], now: today.addingTimeInterval(3600), device: tokyo)
+		#expect(try await store.writeWidgetContent(later) == false)
+		// 時間帯が変わっても、終日の予定は同じ日付に出す。
+		let paris = try #require(TimeZone(identifier: "Europe/Paris")), moved = try #require(found.events(in: [hidden], device: paris).first)
+		#expect(Calendar.gregorian(paris).dateComponents([.month, .day, .hour], from: moved.start) == DateComponents(month: 12, day: 28, hour: 0))
+	}
+
+	@Test func `前の版が書いた内容も読める`() throws {
+		defer { try? FileManager.default.removeItem(at: file) }
+		try Data(#"{"lists":[]}"#.utf8).write(to: file)
+		#expect(content == WidgetContent(lists: []))
 	}
 }

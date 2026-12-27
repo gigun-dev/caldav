@@ -53,6 +53,12 @@ public struct AlertTarget: Equatable, Sendable {
 	/// リストだけを開くとき。
 	public init(list: String) { (kind, href, self.list, start) = (.task, "", list, nil) }
 
+	/// 予定を開くとき。
+	public init(event href: String, start: Date) { (kind, self.href, list, self.start) = (.event, href, "", start) }
+
+	/// カレンダーのその日だけを開くとき。
+	public init(day: Date) { self.init(event: "", start: day) }
+
 	public init?(_ info: [AnyHashable: Any], device: TimeZone = .current) {
 		guard let kind = (info["kind"] as? String).flatMap(PlannedAlert.Kind.init), let href = info["href"] as? String, let list = info["list"] as? String else { return nil }
 		(self.kind, self.href, self.list) = (kind, href, list)

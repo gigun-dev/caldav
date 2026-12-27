@@ -220,14 +220,13 @@ public actor TaskStore {
 	}
 
 	/// ウィジェットに見せる内容を書き直す。変わったときだけ真を返す。
-	/// 読むのと書くのを続けて行う。分けると、重なった呼び出しが古い内容で上書きする。
-	public func writeWidgetContent() throws -> Bool {
+	public func writeWidgetContent(_ schedule: WidgetContent.Schedule?) throws -> Bool {
 		guard let widgetFile else { return false }
 		let content = WidgetContent(lists: try lists().filter(\.holdsTasks).map { list in
 			let all = try sorted(in: list.href), open = all.filter { !$0.document.isClosed }
 			return WidgetContent.List(href: list.href, name: list.name, color: list.color, isWritable: list.isWritable, count: open.count, hasClosed: open.count < all.count,
 				rows: open.prefix(WidgetContent.maxRows).map { WidgetContent.Row(href: $0.item.href, title: $0.document.title, occurrence: $0.document.occurrence) })
-		})
+		}, schedule: schedule)
 		guard content != WidgetContent(contentsOf: widgetFile) else { return false }
 		try JSONEncoder().encode(content).write(to: widgetFile, options: .atomic)
 		return true

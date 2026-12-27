@@ -18,9 +18,10 @@ public struct DaySchedule: Equatable, Sendable {
 
 		public var continuesFromYesterday: Bool
 		public var continuesTomorrow: Bool
+		fileprivate let shortest: Int
 
 		/// 短い予定も、読める高さで描く。重なりもその高さで決める。
-		public var drawnEnd: Int { max(end, start + 15) }
+		public var drawnEnd: Int { max(end, start + shortest) }
 
 		fileprivate func overlaps(_ other: Block) -> Bool { start < other.drawnEnd && other.start < drawnEnd }
 		/// 開始が近い予定は横に並べ、離れていれば重ねる。
@@ -34,7 +35,8 @@ public struct DaySchedule: Equatable, Sendable {
 
 	public init() {}
 
-	init(_ occurrences: [EventOccurrence], on day: DateInterval, calendar: Calendar) {
+	/// `window` は出す範囲(0 時からの分)。外の予定は除き、またぐ予定は切ってから並べる。
+	init(_ occurrences: [EventOccurrence], on day: DateInterval, calendar: Calendar, within window: Range<Int> = 0 ..< 1440, shortest: Int = 15) {
 		let today = occurrences.filter { $0.overlaps(day) }
 		allDay = today.filter(\.isAllDay).sorted { a, b in
 			func key(_ e: EventOccurrence) -> (Int, Date, String, String) {
@@ -42,16 +44,23 @@ public struct DaySchedule: Equatable, Sendable {
 			}
 			return key(a) < key(b)
 		}
+		timed = Self.arrange(today.filter { !$0.isAllDay }.compactMap { event in
+			let minutes = Self.minutes(event, on: day, calendar: calendar)
+			guard window.contains(minutes.lowerBound) || (minutes.lowerBound < window.lowerBound && minutes.upperBound > window.lowerBound) else { return nil }
+			return Block(occurrence: event, start: max(minutes.lowerBound, window.lowerBound), end: min(minutes.upperBound, window.upperBound),
+				continuesFromYesterday: event.start < day.start, continuesTomorrow: event.end > day.end, shortest: shortest)
+		})
+	}
+
+	/// その日の中での範囲。0 時からの分。
+	static func minutes(_ event: EventOccurrence, on day: DateInterval, calendar: Calendar) -> ClosedRange<Int> {
 		func minute(_ date: Date) -> Int {
 			let parts = calendar.dateComponents([.hour, .minute], from: date)
 			return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
 		}
-		timed = Self.arrange(today.filter { !$0.isAllDay }.map { event in
-			let start = event.start < day.start ? 0 : minute(event.start)
-			// 夏時間が終わる日は、終わりの時刻が始まりより前に見えることがある。
-			let end = event.end >= day.end ? 1440 : max(minute(event.end), start)
-			return Block(occurrence: event, start: start, end: end, continuesFromYesterday: event.start < day.start, continuesTomorrow: event.end > day.end)
-		})
+		let start = event.start < day.start ? 0 : minute(event.start)
+		// 夏時間が終わる日は、終わりの時刻が始まりより前に見えることがある。
+		return start ... (event.end >= day.end ? 1440 : max(minute(event.end), start))
 	}
 
 	/// 並べ方は、純正で測った位置(docs/modeling/20 の 3 節)に合わせた。
@@ -135,6 +144,16 @@ public actor EventLibrary {
 		}
 		for day in days { agenda.days[day.start] = DaySchedule(occurrences, on: day, calendar: calendar) }
 		return agenda
+	}
+
+	/// ウィジェットに渡す、今日から 14 日分の予定。隠したカレンダーの予定も含む。ウィジェットの設定で出せるため。
+	public func widgetSchedule(hidden: Set<String>, now: Date = .now, device: TimeZone = .current) async throws -> WidgetContent.Schedule {
+		let calendar = Calendar.gregorian(device), start = calendar.startOfDay(for: now)
+		let end = calendar.date(byAdding: .day, value: 14, to: start) ?? start
+		let calendars = try await store.lists().filter(\.holdsEvents)
+		let events = try await events(hidden: [], device: device).flatMap { $0.event.occurrences(in: DateInterval(start: start, end: end), href: $0.href, list: $0.list) }
+		return WidgetContent.Schedule(calendars: calendars.map { .init(href: $0.href, name: $0.name, color: $0.color, isHidden: hidden.contains($0.href)) },
+			events: events.sorted { ($0.start, $0.id) < ($1.start, $1.id) }, timeZone: device.identifier, end: end)
 	}
 
 	/// 週ごとの帯。鍵は `MonthWeek.id`。

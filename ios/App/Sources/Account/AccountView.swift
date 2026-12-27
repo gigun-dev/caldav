@@ -26,7 +26,10 @@ struct AccountView: View {
 			(isEnteringPassword, isSettingNotifications) = (false, false)
 			screen = target.kind == .task ? .reminders : .calendar
 		}
-		.onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in timeZone = TimeZone.current.identifier }
+		.onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+			timeZone = TimeZone.current.identifier
+			Task { await account.updateWidgets() }
+		}
 		.task { await account.run() }
 		.task { await account.sync() }
 		.task { await account.keepNotifications(session.notifier) }

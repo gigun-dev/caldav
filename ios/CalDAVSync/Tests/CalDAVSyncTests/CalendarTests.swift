@@ -2,14 +2,7 @@ import Foundation
 import Testing
 @testable import CalDAVSync
 
-private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
 private let newYork = TimeZone(identifier: "America/New_York")!
-
-private func date(_ text: String, _ zone: TimeZone = tokyo) -> Date { Calendar.gregorian(zone).date(iCalendar: text)! }
-
-private func vevent(_ lines: String...) -> String {
-	(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:e"] + lines + ["END:VEVENT", "END:VCALENDAR"]).map { $0 + "\r\n" }.joined()
-}
 
 /// `from` から `to` の日の前までに見える回を、「始まり/終わり」で返す。
 private func shown(_ text: String, _ from: String, _ to: String, device: TimeZone = tokyo) throws -> [String] {

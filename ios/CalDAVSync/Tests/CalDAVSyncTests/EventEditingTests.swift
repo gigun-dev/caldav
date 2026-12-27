@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import CalDAVSync
 
-private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
-private func date(_ text: String) -> Date { Calendar.gregorian(tokyo).date(iCalendar: text)! }
 private let clock = date("20270101T081500")
 private let work = "/work/", family = "/family/"
 

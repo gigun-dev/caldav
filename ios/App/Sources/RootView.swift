@@ -15,7 +15,10 @@ struct RootView: View {
 		}
 		.task { session.open() }
 		.onChange(of: scenePhase) {
-			if scenePhase == .active, case .ready(let account) = session.state { account.syncSoon() }
+			guard scenePhase == .active, case .ready(let account) = session.state else { return }
+			account.syncSoon()
+			// ウィジェットに渡すのは今日から先の分だけ。予定が変わらなくても、開くたびに延ばす。
+			Task { await account.updateWidgets() }
 		}
 	}
 }

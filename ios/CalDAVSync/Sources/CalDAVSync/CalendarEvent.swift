@@ -1,7 +1,7 @@
 import Foundation
 
 /// 画面に出す予定の 1 回分。
-public struct EventOccurrence: Equatable, Sendable, Identifiable {
+public struct EventOccurrence: Codable, Equatable, Sendable, Identifiable {
 	/// 同じ予定の別の回とも区別できる。
 	public let id: String
 	/// 変える前にその回が始まるはずだった日時。繰り返しのどの回かを表す。

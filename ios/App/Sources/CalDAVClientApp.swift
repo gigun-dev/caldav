@@ -19,7 +19,7 @@ struct CalDAVClientApp: App {
 	var body: some Scene {
 		WindowGroup {
 			RootView().environment(session)
-				.onOpenURL { if let list = WidgetLink.list(in: $0) { session.notifier.opened = AlertTarget(list: list) } }
+				.onOpenURL { if let target = WidgetLink.target(in: $0) { session.notifier.opened = target } }
 		}
 		.onChange(of: scenePhase) { if scenePhase == .background { Task { await Self.scheduleRefresh() } } }
 		.backgroundTask(.appRefresh(Self.refresh)) {

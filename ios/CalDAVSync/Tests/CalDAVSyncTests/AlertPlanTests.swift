@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import CalDAVSync
 
-private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
 private let calendar = "/dav/calendars/u/calendar/"
 private func at(_ text: String, _ zone: TimeZone = tokyo) -> Date { Calendar.gregorian(zone).date(iCalendar: text)! }
 private func alarm(_ trigger: String, _ more: String...) -> [String] { ["BEGIN:VALARM", "ACTION:DISPLAY", trigger] + more + ["END:VALARM"] }

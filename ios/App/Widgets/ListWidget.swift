@@ -2,7 +2,6 @@ import CalDAVSync
 import SwiftUI
 import WidgetKit
 
-@main
 struct ListWidget: Widget {
 	var body: some WidgetConfiguration {
 		AppIntentConfiguration(kind: "list", intent: SelectList.self, provider: ListProvider()) { ListWidgetView(entry: $0) }
