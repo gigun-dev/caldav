@@ -114,7 +114,7 @@ public struct TaskDocument: Sendable {
 		return found
 	}
 
-	/// `components(name)` と同じ並びの、それぞれの部品の VALARM。
+	/// `components(name)` と同じ並びの、それぞれの部品の VALARM。1 つの形は `alarms` と同じ。違うと、番号のない通知の目印(`alarmKey`)が合わない。
 	func alarms(in name: String) -> [[[Line]]] {
 		var found: [[[Line]]] = [], stack: [String] = [], current: [[Line]] = [], alarm: [Line] = []
 		for line in lines {
@@ -122,10 +122,10 @@ public struct TaskDocument: Sendable {
 			case "BEGIN":
 				stack.append(line.value.uppercased())
 				if stack.last == name { current = [] }
-				if stack.last == "VALARM" { alarm = [] }
+				if stack.last == "VALARM" { alarm = [line] }
 			case "END":
 				let closed = stack.popLast()
-				if closed == "VALARM", stack.last == name { current.append(alarm) }
+				if closed == "VALARM", stack.last == name { current.append(alarm + [line]) }
 				if closed == name { found.append(current) }
 			default: if stack.last == "VALARM" { alarm.append(line) }
 			}

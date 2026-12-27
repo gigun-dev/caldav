@@ -45,6 +45,13 @@ private func text(_ store: TaskStore) async throws -> String { try #require(try 
 		#expect(try await plan(store, at: "20261228T100900").map(\.date) == [date("20261228T101800")])
 	}
 
+	@Test(arguments: [single, daily]) func `番号のない通知にも番号を付け、確認済みにする`(text original: String) async throws {
+		let store = try await makeStore(original.replacing("UID:o\r\n", with: ""))
+		try await snooze(store, after: "20261228T080000", pressed: "20261228T094500")
+		let alarms = try #require(TaskDocument(try await text(store)).alarms(in: "VEVENT").last)
+		#expect(alarms.count == 2 && alarms[0].contains { $0.name == "ACKNOWLEDGED" } && alarms[0].alarmID != nil && alarms[1].snoozedID == alarms[0].alarmID)
+	}
+
 	@Test func `終日の予定も後にできる`() async throws {
 		let store = try await makeStore(event(["DTSTART;VALUE=DATE:20261228"] + alarm("o", ":PT9H")))
 		try await snooze(store, after: "20261228T080000", pressed: "20261228T090000")
