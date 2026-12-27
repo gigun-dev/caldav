@@ -695,6 +695,13 @@ private final class Pause: Sendable {
 		model.locate(href) { nil }
 		while model.isLocating(href) { await Task.yield() }
 		#expect(model.hasFailedToLocate)
+
+		// 消した項目のことは知らせない。
+		model.hasFailedToLocate = false
+		model.locate(href) { nil }
+		model.delete(href)
+		while model.isLocating(href) { await Task.yield() }
+		#expect(!model.hasFailedToLocate)
 	}
 
 	@Test(arguments: [true, false]) func `現在地を調べている間に別の場所を選んだら、現在地で上書きしない`(inDetails: Bool) async throws {
