@@ -33,19 +33,22 @@ public struct Draft: Equatable, Sendable, Codable {
 	public var details: TaskDetails { (changed ?? base).map { TaskDocument($0).details() } ?? TaskDocument.new(uid: "", title: "", now: .now).details() }
 
 	mutating func change(now: Date, _ edit: (inout TaskDetails) -> Void) {
-		var document = edited(now: now), details = document.details()
-		let old = details
+		// 入力中の題名とメモは混ぜない。混ぜると、題名を空にしたときに元の題名へ戻せない。
+		let original = base.map(TaskDocument.init) ?? new(title: "", now: now)
+		var document = changed.map(TaskDocument.init) ?? original, details = document.details()
 		edit(&details)
-		guard details != old else { return }
 		document.apply(details, now: now)
-		changed = document.text
+		changed = document.details() == original.details() ? nil : document.text
+	}
+
+	private func new(title: String, now: Date) -> TaskDocument {
+		TaskDocument.new(uid: String(href.dropFirst(list.count).dropLast(".ics".count)), title: title, now: now)
 	}
 
 	/// 元の内容に、入力したものとボタンで選んだものを当てたもの。
 	func edited(now: Date) -> TaskDocument {
 		guard let base = changed ?? base else {
-			let uid = String(href.dropFirst(list.count).dropLast(".ics".count))
-			var document = TaskDocument.new(uid: uid, title: title, now: now)
+			var document = new(title: title, now: now)
 			document.setNotes(notes, now: now)
 			return document
 		}

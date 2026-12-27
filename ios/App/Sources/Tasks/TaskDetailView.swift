@@ -51,6 +51,7 @@ struct TaskDetailView: View {
 			.animation(.default, value: details.due?.hasTime)
 			.editBar("詳細", hasChanges: hasChanges, canSave: !details.hasBlankTitle) { save(details, list) }
 		}
+		.keepsEdits(hasChanges)
 	}
 }
 
