@@ -147,7 +147,7 @@ struct QuickEditor: View {
 				details.rule = $0
 			}
 			// 選ぶたびに保存すると、前に選んだものとの競合になる。純正と同じく、払って閉じても決まる。
-			.onDisappear { if details != original { save(details) } }
+			.onDisappear(perform: finish)
 		} else {
 			NavigationStack {
 				Group {
@@ -159,9 +159,12 @@ struct QuickEditor: View {
 							.animation(.default, value: details.due?.hasTime)
 					}
 				}
-				.editBar(kind == .place ? "場所" : "日付と時刻", hasChanges: details != original, canSave: kind != .place || details.place != nil) { save(details) }
+				.editBar(kind == .place ? "場所" : "日付と時刻", hasChanges: details != original, canSave: kind != .place || details.place != nil, save: finish)
 			}
 			.keepsEdits(details != original)
 		}
 	}
+
+	/// 題名のない新しい行は一覧から外れているので、何も変えていなくても保存する。
+	private func finish() { if details != original || original.hasBlankTitle { save(details) } }
 }

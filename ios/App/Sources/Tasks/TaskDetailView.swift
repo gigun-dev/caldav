@@ -49,7 +49,7 @@ struct TaskDetailView: View {
 			.contentMargins(.top, 8, for: .scrollContent)
 			.animation(.default, value: picker)
 			.animation(.default, value: details.due?.hasTime)
-			.editBar("詳細", hasChanges: hasChanges, canSave: !details.hasBlankTitle) { save(details, list) }
+			.editBar("詳細", hasChanges: hasChanges, canSave: !details.hasBlankTitle) { if hasChanges { save(details, list) } }
 		}
 		.keepsEdits(hasChanges)
 	}
