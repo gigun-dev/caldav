@@ -626,6 +626,55 @@ private final class Pause: Sendable {
 		#expect(model.rows.map(\.title) == ["新規"] && model.rows[0].due == Due(day: now))
 	}
 
+	@Test func `途中に開いた題名のない行を続きの画面で保存したら、その位置に残す`() async throws {
+		try await receive("a.ics", "SUMMARY:A\r\nX-APPLE-SORT-ORDER:1")
+		try await receive("b.ics", "SUMMARY:B\r\nX-APPLE-SORT-ORDER:2")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model.submitTitle(list + "a.ics")
+		let href = try #require(model.editing).href, row = try #require(model.finishEditing(href))
+		var details = row.details
+		(details.title, details.due) = ("新規", Due(day: now))
+		model.save(details, for: row, in: list)
+		#expect(model.rows.map(\.title) == ["A", "新規", "B"] && model.editing == nil && model.focused == nil)
+		await settle()
+		#expect(model.rows.map(\.title) == ["A", "新規", "B"] && model.rows[1].due == Due(day: now))
+	}
+
+	@Test func `題名を空にして続きの画面を開いても、項目を消さない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model[title: list + "a.ics"] = ""
+		#expect(model.finishEditing(list + "a.ics")?.title == "A")
+		await settle()
+		#expect(try await titles() == ["A"] && model.undo == nil)
+	}
+
+	@Test func `ボタンで日時を変えた後に題名を空にしたら、元の題名に戻す`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		model.focus(.title(list + "a.ics"))
+		model[title: list + "a.ics"] = "書きかけ"
+		model.change(list + "a.ics") { $0.due = Due(day: now) }
+		model[title: list + "a.ics"] = ""
+		model.focus(nil)
+		await settle()
+		#expect(model.rows.map(\.title) == ["A"] && model.rows[0].due == Due(day: now))
+	}
+
+	@Test func `ボタンで選んだものを元に戻したら、何も保存しない`() async throws {
+		try await receive("a.ics", "SUMMARY:A")
+		await model.load()
+		let text = model.rows[0].text
+		model.focus(.title(list + "a.ics"))
+		model.change(list + "a.ics") { $0.due = Due(day: now) }
+		model.change(list + "a.ics") { $0.due = nil }
+		model.focus(nil)
+		await settle()
+		#expect(model.rows[0].text == text)
+	}
+
 	@Test func `現在地を調べている間に編集を終えても、分かった場所を付ける`() async throws {
 		try await receive("a.ics", "SUMMARY:A")
 		await model.load()

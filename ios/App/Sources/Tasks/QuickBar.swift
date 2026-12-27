@@ -6,7 +6,7 @@ struct QuickBar: View {
 	let details: TaskDetails
 	let change: (@escaping (inout TaskDetails) -> Void) -> Void
 	let customize: (QuickEditor.Kind) -> Void
-	@State private var isLocating = false
+	@State private var search: Task<Void, Never>?
 	@State private var hasFailed = false
 
 	var body: some View {
@@ -72,13 +72,16 @@ struct QuickBar: View {
 	private var place: some View {
 		let name = details.place.map { $0.place?.title ?? $0.label }
 		return Menu {
-			option("なし", isOn: details.place == nil) { $0.place = nil }
+			placeOption("なし", isOn: details.place == nil, nil)
 			Divider()
 			Button("現在地", systemImage: "location.fill") { locate() }
-			option("乗車時", "car.fill", isOn: details.place == .enterCar) { $0.place = .enterCar }
-			option("降車時", "car.fill", isOn: details.place == .leaveCar) { $0.place = .leaveCar }
-			custom(.place)
-		} label: { chip(name == nil ? "location" : "location.fill", name, isBusy: isLocating) }
+			placeOption("乗車時", "car.fill", isOn: details.place == .enterCar, .enterCar)
+			placeOption("降車時", "car.fill", isOn: details.place == .leaveCar, .leaveCar)
+			Button("カスタム", systemImage: "ellipsis") {
+				stopSearch()
+				customize(.place)
+			}
+		} label: { chip(name == nil ? "location" : "location.fill", name, isBusy: search != nil) }
 			.accessibilityLabel("場所").accessibilityValue(name ?? "")
 	}
 
@@ -86,6 +89,15 @@ struct QuickBar: View {
 		Toggle(isOn: Binding { isOn } set: { _ in change(edit) }) {
 			if let image { Label(title, systemImage: image) } else { Text(title) }
 			if let detail { Text(detail) }
+		}
+	}
+
+	private func placeOption(_ title: String, _ image: String? = nil, isOn: Bool, _ alert: PlaceAlert?) -> some View {
+		Toggle(isOn: Binding { isOn } set: { _ in
+			stopSearch()
+			change { $0.place = alert }
+		}) {
+			if let image { Label(title, systemImage: image) } else { Text(title) }
 		}
 	}
 
@@ -105,13 +117,20 @@ struct QuickBar: View {
 	}
 
 	private func locate() {
-		guard !isLocating else { return }
-		isLocating = true
-		Task {
+		guard search == nil else { return }
+		// 行の編集を終えても続け、分かったら項目に付ける。
+		search = Task {
 			let found = await Place.current()
+			// 調べている間に、別の場所を選んでいた。
+			guard !Task.isCancelled else { return }
 			if let found { change { $0.place = .alert(at: found, leaving: false) } }
-			(isLocating, hasFailed) = (false, found == nil)
+			(search, hasFailed) = (nil, found == nil)
 		}
+	}
+
+	private func stopSearch() {
+		search?.cancel()
+		search = nil
 	}
 }
 
@@ -131,7 +150,8 @@ struct QuickEditor: View {
 		switch kind {
 		case .date: if details.due == nil { details.due = Due(day: .now) }
 		case .time: if details.due?.hasTime != true { details.addTime(now: .now) }
-		case .repeats, .place: break
+		case .repeats: if details.rule == nil { details.rule = RepeatRule(.daily) }
+		case .place: break
 		}
 		_details = State(initialValue: details)
 		_picker = State(initialValue: kind == .time ? .time : .date)
@@ -140,10 +160,10 @@ struct QuickEditor: View {
 	var body: some View {
 		if kind == .repeats {
 			RepeatEditor(rule: details.rule ?? RepeatRule(.daily), start: .init(details.due?.date ?? .now, timeZone: details.due?.timeZone ?? .current), isReminder: true) {
-				var new = original
-				new.rule = $0
-				save(new)
+				details.rule = $0
 			}
+			// 選ぶたびに保存すると、前に選んだものとの競合になる。純正と同じく、払って閉じても決まる。
+			.onDisappear { if details != original { save(details) } }
 		} else {
 			NavigationStack {
 				Group {
@@ -157,6 +177,7 @@ struct QuickEditor: View {
 				}
 				.editBar(kind == .place ? "場所" : "日付と時刻", hasChanges: details != original, canSave: kind != .place || details.place != nil) { save(details) }
 			}
+			.keepsEdits(details != original)
 		}
 	}
 }

@@ -37,6 +37,8 @@ public final class ListModel {
 	@ObservationIgnored private let onEdit: () -> Void
 	/// 改行で次の行を開いてから、入力欄が移るまで。
 	@ObservationIgnored private var handoff: Handoff?
+	/// 空のまま一覧から消し、続きの画面で編集している新しい行。
+	@ObservationIgnored private var continued: Draft?
 	@ObservationIgnored private var lastSave: Task<Void, Never>?
 	@ObservationIgnored private var unsaved = 0
 	/// 完了したが、まだ表示している行。
@@ -140,9 +142,13 @@ public final class ListModel {
 
 	/// 編集を終え、別の画面で続きを編集するための行を返す。空の新しい行は一覧からは消えるが、続きの画面で保存すれば残る。
 	public func finishEditing(_ href: String) -> TaskRow? {
-		let draft = editing.flatMap { $0.href == href ? TaskRow(href: href, document: $0.edited(now: now())) : nil }
+		guard let draft = editing, draft.href == href else { return rows.first { $0.href == href } }
+		let row = TaskRow(href: href, document: draft.edited(now: now()))
+		// 題名を空にしていても、続きの画面を開くだけで項目を消さない。
+		if !draft.isNew, draft.hasBlankTitle { editing?.title = row.title }
 		focus(nil)
-		return rows.first { $0.href == href } ?? draft
+		if isBlankNew(draft) { continued = draft }
+		return rows.first { $0.href == href } ?? row
 	}
 
 	/// 末尾に新しい行を開く。空の新しい行を開いているときは、それを閉じるだけ。
@@ -198,6 +204,7 @@ public final class ListModel {
 
 	private func open(_ draft: Draft) {
 		editing = draft
+		continued = nil
 		let index = draft.after.flatMap { after in rows.firstIndex { $0.href == after } }.map { $0 + 1 } ?? rows.count
 		rows.insert(TaskRow(href: draft.href, document: draft.edited(now: now())), at: index)
 		focused = .title(draft.href)
@@ -206,6 +213,14 @@ public final class ListModel {
 	/// 詳細画面での編集を保存する。`row` は開いたときの行。`target` がこのリストでなければ、そちらへ移す。
 	public func save(_ details: TaskDetails, for row: TaskRow, in target: String) {
 		guard list.isWritable else { return }
+		if var draft = continued, draft.href == row.href, target == list.href {
+			// 開いていた位置に戻して、新しい行として保存する。
+			(draft.title, draft.notes) = (details.title, details.notes)
+			draft.change(now: now()) { $0 = details }
+			focus(nil)
+			open(draft)
+			return focus(nil)
+		}
 		var document = TaskDocument(row.text)
 		document.apply(details, now: now())
 		let (edited, list) = (document.text, list.href)

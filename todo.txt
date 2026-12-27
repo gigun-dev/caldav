@@ -39,3 +39,4 @@
 (B) 2026-12-24 ios/ だけの変更で本番が再配備されないよう Workers Builds の監視対象を決める +ios-client @user see:docs/modeling/17-ios-client-sync.md by:claude id:0078
 (D) 2026-12-25 外付けキーボードの Return で、変換中の文字が消え、メモでは改行できないのを直す(入力欄を UITextView に替える案) +ios-client @device see:docs/modeling/16-ios-client-reminder-list.md by:claude id:0082
 (D) 2026-12-27 場所の通知の「自宅」を、アプリで一度登録して選べるようにする +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0099
+(D) 2026-12-27 曜日や日を決めた繰り返しのリマインダーの期日を替えたとき、繰り返しの規則も動かすか、純正を確かめて合わせる +ios-client @unattended see:docs/modeling/18-ios-client-reminder-details.md by:claude id:0107

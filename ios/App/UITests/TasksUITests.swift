@@ -125,6 +125,17 @@ final class TasksUITests: XCTestCase {
 		attach("日付と時刻")
 		app.buttons["保存"].firstMatch.tap()
 		XCTAssert(app.staticTexts["今日"].firstMatch.waitForExistence(timeout: 5))
+
+		// 続けて選び直しても、前に選んだものとの競合にしない。
+		row("AB").tap()
+		app.buttons["繰り返し"].firstMatch.tap()
+		app.buttons["カスタム"].firstMatch.tap()
+		XCTAssert(app.navigationBars["カスタム"].waitForExistence(timeout: 5))
+		self.choose("毎週", for: "繰り返しの単位")
+		self.choose("毎年", for: "繰り返しの単位")
+		app.navigationBars["カスタム"].buttons["完了"].tap()
+		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '今日' AND label CONTAINS '毎年'")).firstMatch.waitForExistence(timeout: 5))
+		XCTAssertFalse(app.buttons["他の端末と内容が違います"].exists)
 	}
 
 	private func attach(_ name: String) {
