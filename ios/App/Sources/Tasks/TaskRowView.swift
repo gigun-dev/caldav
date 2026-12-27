@@ -8,6 +8,7 @@ struct TaskRowView: View {
 	let focus: FocusState<ListModel.Field?>.Binding
 	let showConflict: () -> Void
 	let showDetails: () -> Void
+	let customize: (QuickEditor.Kind) -> Void
 
 	private var isEditing: Bool { model.editing?.href == row.href }
 
@@ -21,26 +22,41 @@ struct TaskRowView: View {
 			.font(.title2)
 			.foregroundStyle(row.isCompleted ? AnyShapeStyle(tint) : AnyShapeStyle(.tertiary))
 			VStack(alignment: .leading, spacing: 2) {
-				HStack(alignment: .firstTextBaseline, spacing: 4) {
-					if let mark = row.priority.mark { Text(mark).foregroundStyle(tint).accessibilityLabel(row.priority.spoken) }
-					TextField("題名", text: $model[title: row.href], prompt: Text(verbatim: ""), axis: .vertical)
-						.focused(focus, equals: .title(row.href))
-						// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
-						.onSubmit { model.submitTitle(row.href) }
-						.foregroundStyle(row.isCompleted ? .secondary : .primary)
-						// 縦に伸びる入力欄は、空の間だけ基準線を 1 行上に返し、カーソルが丸より下に出る(iOS 27.3)。
-						.alignmentGuide(.firstTextBaseline) { [isEmpty = model[title: row.href].isEmpty] size in
-							isEmpty ? UIFont.preferredFont(forTextStyle: .body).ascender : size[.firstTextBaseline]
+				HStack(alignment: .firstTextBaseline, spacing: 12) {
+					VStack(alignment: .leading, spacing: 2) {
+						HStack(alignment: .firstTextBaseline, spacing: 4) {
+							if let mark = row.priority.mark { Text(mark).foregroundStyle(tint).accessibilityLabel(row.priority.spoken) }
+							TextField("題名", text: $model[title: row.href], prompt: Text(verbatim: ""), axis: .vertical)
+								.focused(focus, equals: .title(row.href))
+								// 外付けキーボードの Return は、改行の文字ではなくこちらに届く。
+								.onSubmit { model.submitTitle(row.href) }
+								.foregroundStyle(row.isCompleted ? .secondary : .primary)
+								// 縦に伸びる入力欄は、空の間だけ基準線を 1 行上に返し、カーソルが丸より下に出る(iOS 27.3)。
+								.alignmentGuide(.firstTextBaseline) { [isEmpty = model[title: row.href].isEmpty] size in
+									isEmpty ? UIFont.preferredFont(forTextStyle: .body).ascender : size[.firstTextBaseline]
+								}
 						}
+						if isEditing || !row.notes.isEmpty {
+							TextField("メモ", text: $model[notes: row.href], prompt: Text("メモを追加"), axis: .vertical)
+								.focused(focus, equals: .notes(row.href))
+								.font(.subheadline)
+								.foregroundStyle(.secondary)
+						}
+					}
+					if isEditing {
+						Button("詳細を編集", systemImage: "info.circle", action: showDetails)
+							.labelStyle(.iconOnly).buttonStyle(.plain)
+							.disabled(model[title: row.href].allSatisfy(\.isWhitespace))
+					}
 				}
-				if isEditing || !row.notes.isEmpty {
-					TextField("メモ", text: $model[notes: row.href], prompt: Text("メモを追加"), axis: .vertical)
-						.focused(focus, equals: .notes(row.href))
-						.font(.subheadline)
-						.foregroundStyle(.secondary)
+				if let draft = model.editing, isEditing {
+					// 回ごとに内容を変えた繰り返しの日時は、ボタンでは変えられないので、文字で出す。
+					if let due = row.due, !draft.details.canEditSchedule { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
+					QuickBar(details: draft.details, change: { model.change(row.href, $0) }, customize: customize).padding(.top, 6).padding(.trailing, -10)
+				} else {
+					if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
+					if let place = row.place { PlaceTag(alert: place) }
 				}
-				if let due = row.due { DueText(due: due, rule: row.rule, isCompleted: row.isCompleted) }
-				if let place = row.place { PlaceTag(alert: place) }
 				if let refusal = row.refusal {
 					Label(refusal.isDeletion ? "サーバーが削除を受け付けませんでした(\(refusal.status))" : "サーバーが受け付けませんでした(\(refusal.status))。内容はこの端末にあります", systemImage: "exclamationmark.triangle")
 						.font(.caption).foregroundStyle(.orange)
@@ -51,12 +67,15 @@ struct TaskRowView: View {
 				}
 			}
 			.disabled(!model.list.isWritable)
+		}
+		.background {
 			if isEditing {
-				Button("詳細を編集", systemImage: "info.circle", action: showDetails)
-					.labelStyle(.iconOnly).buttonStyle(.plain)
-					.disabled(model[title: row.href].allSatisfy(\.isWhitespace))
+				// 影は行の端で切れるので、行の余白に収まる大きさにする。行の背景に描く案は、reorderable() が行ごとの指定を捨てるので使えない(iOS 27.3)。
+				RoundedRectangle(cornerRadius: 24).fill(Color(.secondarySystemGroupedBackground)).shadow(color: .black.opacity(0.15), radius: 2, y: 2)
+					.padding(.horizontal, -10).padding(.top, -5).padding(.bottom, -12)
 			}
 		}
+		.padding(.bottom, isEditing ? 11 : 0)
 		// 新しい行は、画面に出てからでないと入力欄を選べない。
 		.onAppear { if let field = model.focused, field.href == row.href { focus.wrappedValue = field } }
 	}

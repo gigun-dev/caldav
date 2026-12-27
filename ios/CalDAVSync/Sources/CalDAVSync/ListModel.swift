@@ -124,6 +124,27 @@ public final class ListModel {
 		focused = editing == nil ? nil : field
 	}
 
+	/// 行のボタンで、日時や場所を変える。
+	public func change(_ href: String, _ edit: (inout TaskDetails) -> Void) {
+		guard list.isWritable else { return }
+		if editing?.href == href {
+			editing?.change(now: now(), edit)
+			return saveDraft()
+		}
+		// 現在地を調べている間に、編集を終えていた。
+		guard let row = rows.first(where: { $0.href == href }) else { return }
+		var details = row.details
+		edit(&details)
+		if details != row.details { save(details, for: row, in: list.href) }
+	}
+
+	/// 編集を終え、別の画面で続きを編集するための行を返す。空の新しい行は一覧からは消えるが、続きの画面で保存すれば残る。
+	public func finishEditing(_ href: String) -> TaskRow? {
+		let draft = editing.flatMap { $0.href == href ? TaskRow(href: href, document: $0.edited(now: now())) : nil }
+		focus(nil)
+		return rows.first { $0.href == href } ?? draft
+	}
+
 	/// 末尾に新しい行を開く。空の新しい行を開いているときは、それを閉じるだけ。
 	public func addAtEnd() {
 		guard list.isWritable else { return }
@@ -209,8 +230,7 @@ public final class ListModel {
 				rows.remove(at: i)
 			} else {
 				// すぐに同じ行を編集し直しても、これを元の内容にできるよう、全文も進めておく。
-				let edited = draft.edited(now: date)
-				(rows[i].title, rows[i].notes, rows[i].text) = (edited.title, edited.notes, edited.text)
+				rows[i] = TaskRow(href: draft.href, document: draft.edited(now: date), hasConflict: rows[i].hasConflict, refusal: rows[i].refusal)
 			}
 		}
 		save { [store] in

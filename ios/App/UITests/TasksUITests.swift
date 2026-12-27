@@ -88,6 +88,51 @@ final class TasksUITests: XCTestCase {
 		try await expectServer(titles)
 	}
 
+	/// 仕様は docs/modeling/16 の「編集中の行のボタン」。
+	func test編集中の行のボタンで日時と繰り返しを選ぶ() async throws {
+		let keyboard = app.keyboards.firstMatch
+		func choose(_ name: String, _ option: String) {
+			let button = app.buttons[name].firstMatch, choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", option)).firstMatch
+			XCTAssert(button.waitForExistence(timeout: 5))
+			button.tap()
+			XCTAssert(choice.waitForExistence(timeout: 5), option)
+			choice.tap()
+			XCTAssert(choice.waitForNonExistence(timeout: 5))
+			XCTAssert(keyboard.exists)
+		}
+		add.tap()
+		XCTAssert(keyboard.waitForExistence(timeout: 5))
+		app.typeText("A")
+		XCTAssertFalse(app.buttons["時刻"].exists)
+		choose("日付", "明日")
+		choose("時刻", "19:00")
+		choose("繰り返し", "毎週")
+		app.typeText("B")
+		XCTAssertEqual(["日付", "時刻", "繰り返し"].map { app.buttons[$0].firstMatch.value as? String }, ["明日", "19:00", "毎週"])
+		attach("編集中の行")
+		done.tap()
+		XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '明日 19:00' AND label CONTAINS '毎週'")).firstMatch.waitForExistence(timeout: 5))
+		try await expectServer(["AB"])
+		let text = try await server.text(of: "AB") ?? ""
+		XCTAssert(text.contains("RRULE:FREQ=WEEKLY") && text.contains("T190000") && text.contains("BEGIN:VALARM"), text)
+
+		row("AB").tap()
+		choose("日付", "なし")
+		XCTAssertFalse(app.buttons["時刻"].exists || app.buttons["繰り返し"].exists)
+		app.buttons["日付"].firstMatch.tap()
+		app.buttons["カスタム"].firstMatch.tap()
+		XCTAssert(app.navigationBars["日付と時刻"].waitForExistence(timeout: 5))
+		attach("日付と時刻")
+		app.buttons["保存"].firstMatch.tap()
+		XCTAssert(app.staticTexts["今日"].firstMatch.waitForExistence(timeout: 5))
+	}
+
+	private func attach(_ name: String) {
+		let shot = XCTAttachment(screenshot: app.screenshot())
+		(shot.name, shot.lifetime) = (name, .keepAlways)
+		add(shot)
+	}
+
 	func test途中の行で改行するとすぐ下に挟む() async throws {
 		write("Alpha", "Charlie")
 		row("Alpha").tap()

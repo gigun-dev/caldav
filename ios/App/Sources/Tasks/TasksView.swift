@@ -8,6 +8,7 @@ struct TasksView: View {
 	@State private var model: ListModel
 	@State private var conflicted: TaskRow?
 	@State private var detailed: TaskRow?
+	@State private var customized: Customized?
 	@FocusState private var focus: ListModel.Field?
 	private let refresh: () async -> Void
 	/// ここに書き始めてほしいリスト。始めたら nil に戻す。
@@ -29,8 +30,9 @@ struct TasksView: View {
 					conflicted = row
 				} showDetails: {
 					// 書きかけも含めた内容で開く。
-					model.focus(nil)
-					detailed = model.rows.first { $0.href == row.href }
+					detailed = model.finishEditing(row.href)
+				} customize: { kind in
+					customized = model.finishEditing(row.href).map { Customized(kind: kind, row: $0) }
 				}
 					.swipeActions(edge: .trailing, allowsFullSwipe: true) {
 						Button("削除", systemImage: "trash", role: .destructive) { withAnimation { model.delete(row.href) } }
@@ -97,17 +99,32 @@ struct TasksView: View {
 		.onChange(of: list) { model.update(list) }
 		.onChange(of: model.isLoaded && adding == list.href, initial: true) { _, isReady in
 			guard isReady else { return }
-			(adding, conflicted, detailed) = (nil, nil, nil)
+			(adding, conflicted, detailed, customized) = (nil, nil, nil, nil)
 			model.startNew()
 		}
 		.onDisappear { model.focus(nil) }
 		.task { await model.run() }
 		.sheet(item: $conflicted) { row in ConflictView(title: row.title) { await model.conflicts(for: row.href) } resolve: { model.resolve($0, useAlternative: $1) } }
 		.sheet(item: $detailed) { row in TaskDetailView(row: row, list: list, lists: account.lists.filter(\.canHoldNewTasks)) { model.save($0, for: row, in: $1.href) } }
+		.sheet(item: $customized) { item in
+			QuickEditor(kind: item.kind, details: item.row.details) { details in
+				var details = details
+				// 純正と同じく、題名を書かずに続きの画面で保存したら「新規」にする。
+				if details.hasBlankTitle { details.title = "新規" }
+				model.save(details, for: item.row, in: list.href)
+			}
+		}
 		.alert(model.problem == .notSaved ? "保存できませんでした" : "この繰り返しは完了にできません", isPresented: $model.hasProblem) {} message: {
 			Text(model.problem == .notSaved ? "端末の空き容量を確かめてください。" : "次の回の日付を決められません。")
 		}
 	}
+}
+
+/// ボタンの「カスタム」で編集を続けている行。
+private struct Customized: Identifiable {
+	let kind: QuickEditor.Kind
+	let row: TaskRow
+	var id: String { row.href }
 }
 
 extension TaskList {

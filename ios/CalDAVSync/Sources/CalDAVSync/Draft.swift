@@ -11,6 +11,8 @@ public struct Draft: Equatable, Sendable, Codable {
 	let after: String?
 	public var title: String
 	public var notes: String
+	/// 行のボタンで日時や場所を変えた全文。変えていなければ nil。
+	private var changed: String?
 
 	/// 新しい行。
 	init(newIn list: String, after: String?) {
@@ -27,9 +29,21 @@ public struct Draft: Equatable, Sendable, Codable {
 	public var isNew: Bool { base == nil }
 	var hasBlankTitle: Bool { title.allSatisfy(\.isWhitespace) }
 
-	/// 元の内容に、入力した題名とメモだけを当てたもの。
+	/// 行のボタンに出す内容。
+	public var details: TaskDetails { (changed ?? base).map { TaskDocument($0).details() } ?? TaskDocument.new(uid: "", title: "", now: .now).details() }
+
+	mutating func change(now: Date, _ edit: (inout TaskDetails) -> Void) {
+		var document = edited(now: now), details = document.details()
+		let old = details
+		edit(&details)
+		guard details != old else { return }
+		document.apply(details, now: now)
+		changed = document.text
+	}
+
+	/// 元の内容に、入力したものとボタンで選んだものを当てたもの。
 	func edited(now: Date) -> TaskDocument {
-		guard let base else {
+		guard let base = changed ?? base else {
 			let uid = String(href.dropFirst(list.count).dropLast(".ics".count))
 			var document = TaskDocument.new(uid: uid, title: title, now: now)
 			document.setNotes(notes, now: now)
