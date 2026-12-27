@@ -181,7 +181,7 @@ private struct TaskAlerts {
 			let snoozes = canComplete && level != .usual ? Snooze.choices(ringing: ringing, due: due, device: device) : []
 			return PlannedAlert(kind: .task, href: href, list: list, title: title.isEmpty ? "リマインダー" : title, body: [reason, notes].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"), trigger: trigger, level: level, start: due?.date, day: due?.day, canComplete: canComplete, snoozes: snoozes, alarm: id)
 		}
-		let timed = times.map { date, id in alert(.time(date), id, due.flatMap { $0.date == date ? nil : $0.text(now: date, device: device) }, date == allDay ? .usual : .urgent) }
+		let timed = times.map { date, id in alert(.time(date), id, due?.text(now: date, device: device), date == allDay ? .usual : .urgent) }
 		let level = placeLevel(now: now, device: device)
 		return timed + places.compactMap { place, id in
 			switch place {
