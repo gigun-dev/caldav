@@ -196,4 +196,25 @@ private func value(_ alarm: [TaskDocument.Line], _ name: String) -> String? { al
 		copy.renew(uid: "b")
 		#expect(copy.alarms[1].snoozedID == copy.alarms[0].alarmID && copy.value("RELATED-TO") == "o")
 	}
+
+	@Test func `別々の通知への操作は、合わせてどちらも残す`() {
+		let place = alarm("q", "19760401T005545Z", "X-APPLE-PROXIMITY:ARRIVE", "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-APPLE-RADIUS=100;X-TITLE=S:geo:35.5,139.5")
+		let early = alarm("e", "20261228T070000Z"), earlySnoozed = alarm("e", "20261228T070000Z", "ACKNOWLEDGED:20261228T070500Z") + alarm("t", "20261228T100500Z", "RELATED-TO;RELTYPE=SNOOZE:e")
+		func ids(_ lines: [String]) -> [String] { TaskDocument(ics("a", lines)).alarms.compactMap(\.alarmID).sorted() }
+		// 片方で場所の通知を足し、もう片方で時刻の通知を後にした。片方ずつ別の通知を後にした。
+		for (base, one, other, all) in [(alarm("o"), place + alarm("o"), snoozed, place + snoozed), (early + alarm("o"), earlySnoozed + alarm("o"), early + snoozed, earlySnoozed + snoozed)] {
+			for (local, remote) in [(one, other), (other, one)] {
+				let merged = merge(base: ics("a", timed + base), local: ics("a", timed + local), remote: ics("a", timed + remote)), result = TaskDocument(merged.text ?? "")
+				#expect(result.alarms.compactMap(\.alarmID).sorted() == ids(all) && merged.alternatives.isEmpty)
+				#expect(result.alarms.first { $0.alarmID == "o" }.flatMap { value($0, "ACKNOWLEDGED") } == "20261228T080500Z")
+			}
+		}
+	}
+
+	@Test func `長さで決まる通知を後にした間に期日が動いたら、約束を捨てる`() {
+		let relative = ["BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S", "UID:o", "END:VALARM"], base = ics("a", timed + relative)
+		let mine = ics("a", timed + relative.dropLast() + ["ACKNOWLEDGED:20261228T080500Z", "END:VALARM"] + alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=SNOOZE:o"))
+		let moved = base.replacing("T170000", with: "T200000")
+		#expect(merge(base: base, local: mine, remote: moved).text == moved)
+	}
 }

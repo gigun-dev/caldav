@@ -1,6 +1,6 @@
 /// 競合を比べる単位。規則は docs/modeling/17「競合」、例は test/fixtures/client-sync/merge.json。
 public enum FieldGroup: String, CaseIterable, Sendable {
-	case title, notes, location, schedule, place, snooze, url, completion, priority, order
+	case title, notes, location, schedule, place, url, completion, priority, order
 
 	var names: Set<String> {
 		switch self {
@@ -13,8 +13,6 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 		case .schedule: ["DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "RDATE", "EXDATE", "X-APPLE-ALTERNATIVE-DUE-DATE-FOR-CALENDAR"]
 		// 場所の通知だけの組。
 		case .place: []
-		// 通知の確認と、後で知らせる通知。日時と場所の通知を合わせた後に扱う。
-		case .snooze: []
 		case .url: ["URL"]
 		case .completion: ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
 		case .priority: ["PRIORITY"]
@@ -26,7 +24,7 @@ public enum FieldGroup: String, CaseIterable, Sendable {
 	var isContent: Bool {
 		switch self {
 		case .title, .notes, .location, .schedule, .place, .url: true
-		case .snooze, .completion, .priority, .order: false
+		case .completion, .priority, .order: false
 		}
 	}
 }
@@ -44,6 +42,11 @@ struct MergeResult {
 	/// nil は削除。
 	var text: String?
 	var alternatives: [Alternative] = []
+}
+
+extension [TaskDocument.Line] {
+	/// 通知の中身。番号のない通知を後にすると番号も付くので、番号の違いは変更とみなさない。
+	fileprivate var content: String { filter { !["ACKNOWLEDGED", "UID", "X-WR-ALARMUID"].contains($0.name) }.map(\.logical).joined(separator: "\n") }
 }
 
 /// `base` は両方が知っていた内容。`local` と `remote` の nil は削除。
@@ -68,14 +71,6 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 	for group in FieldGroup.allCases {
 		let (bv, lv, rv) = (b.compared(group), l.compared(group), r.compared(group))
 		guard !sameBytes(lv, bv), !sameBytes(lv, rv) else { continue }
-		if group == .snooze {
-			// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。戻すと、変える前の通知が鳴る。
-			guard sameBytes(result.compared(.schedule), l.compared(.schedule)) else { continue }
-			let places = sameBytes(result.compared(.place), l.compared(.place)) ? l : result
-			result.setAlarms(places.alarms(.place) + l.alarms(.schedule))
-			changed = true
-			continue
-		}
 		let lines = l.taskLines(group.names)
 		result.replace(group.names, with: lines)
 		result.addTimeZones(from: l, usedBy: lines)
@@ -85,6 +80,7 @@ func merge(base: String, local: String?, remote: String?) -> MergeResult {
 			alternatives.append(.field(group: group.rawValue, lines: r.values(group)))
 		}
 	}
+	if result.takeSnoozes(from: l, since: b) { changed = true }
 	// 差が更新日時だけなら、送り直さずにサーバーの文書をそのまま使う。
 	guard changed else { return MergeResult(text: remote) }
 	result.removeOrphanSnoozes()
@@ -109,9 +105,34 @@ extension TaskDocument {
 
 	/// 通知を確認しただけ(`ACKNOWLEDGED`)か、後で知らせることにしただけでは、日時を変えたことにしない。
 	fileprivate func compared(_ group: FieldGroup) -> [String] {
-		if group == .snooze { return sorted(alarms.map { $0.map(\.logical).joined(separator: "\n") }) }
-		// 番号のない通知を後にすると、番号も付く。
-		return sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map { $0.filter { !["ACKNOWLEDGED", "UID", "X-WR-ALARMUID"].contains($0.name) }.map(\.logical).joined(separator: "\n") })
+		sorted(properties(group.names)) + sorted(alarms(group).filter { $0.snoozedID == nil }.map(\.content))
+	}
+
+	/// `local` が後にした通知の、確認済みの印と、後で知らせる通知を移す。通知ごとに比べ、もう片方が別の通知を後にしたことは残す。
+	fileprivate mutating func takeSnoozes(from local: TaskDocument, since base: TaskDocument) -> Bool {
+		// もう片方が日時を変えていたら、前の日時の通知を後にした約束は捨てる。
+		guard sameBytes(sorted(properties(FieldGroup.schedule.names)), sorted(local.properties(FieldGroup.schedule.names))) else { return false }
+		func same(_ alarms: [[Line]], as alarm: [Line]) -> Int? {
+			let found = alarms.indices.filter { alarms[$0].snoozedID == nil && alarms[$0].content == alarm.content }
+			return found.first { alarms[$0].alarmID == alarm.alarmID } ?? found.first
+		}
+		func snoozes(_ alarm: [Line], in alarms: [[Line]]) -> [[Line]] { alarm.alarmID.map { id in alarms.filter { $0.snoozedID == id } } ?? [] }
+		func state(_ alarm: [Line], in alarms: [[Line]]) -> [String] {
+			sorted(alarm.filter { $0.name == "ACKNOWLEDGED" }.map(\.logical) + snoozes(alarm, in: alarms).map { $0.map(\.logical).joined(separator: "\n") })
+		}
+		let (theirs, before) = (local.alarms, base.alarms)
+		var mine = alarms, changed = false
+		for alarm in theirs where alarm.snoozedID == nil {
+			let new = state(alarm, in: theirs)
+			guard !sameBytes(new, same(before, as: alarm).map { state(before[$0], in: before) } ?? []), let i = same(mine, as: alarm), !sameBytes(new, state(mine[i], in: mine)) else { continue }
+			let old = mine[i].alarmID
+			mine[i] = alarm
+			mine.removeAll { $0.snoozedID != nil && $0.snoozedID == old }
+			mine += snoozes(alarm, in: theirs)
+			changed = true
+		}
+		if changed { setAlarms(mine) }
+		return changed
 	}
 
 	fileprivate func alarms(_ group: FieldGroup) -> [[Line]] {
