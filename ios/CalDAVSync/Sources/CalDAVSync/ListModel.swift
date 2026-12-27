@@ -153,7 +153,11 @@ public final class ListModel {
 			// 調べている間に、別の場所を選んでいた。
 			guard !Task.isCancelled else { return }
 			searches[href] = nil
-			if let found { change(href) { $0.place = .alert(at: found, leaving: false) } } else { hasFailedToLocate = true }
+			if let found {
+				change(href) { $0.place = .alert(at: found, leaving: false) }
+			} else if rows.contains(where: { $0.href == href }) {
+				hasFailedToLocate = true
+			}
 		}
 	}
 
