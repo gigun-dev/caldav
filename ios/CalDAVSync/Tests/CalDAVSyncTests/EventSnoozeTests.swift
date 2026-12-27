@@ -86,6 +86,28 @@ private func text(_ store: TaskStore) async throws -> String { try #require(try 
 		#expect(alarms.map(\.count) == [2, 1] && alarms[0].map { alarm in alarm.contains { $0.name == "ACKNOWLEDGED" } } == [true, false] && alarms[1][0].snoozedID == "o")
 	}
 
+	@Test func `日時で決めた通知をもう一度後にすると、元の予定の確認済みの時刻も進む`() async throws {
+		let store = try await makeStore(fixed)
+		try await snooze(store, after: "20261228T120000", pressed: "20261229T090000")
+		try await snooze(store, after: "20261229T090000", pressed: "20261229T090900")
+		let alarms = TaskDocument(try await text(store)).alarms(in: "VEVENT")
+		#expect(alarms[0][0].contains { $0.logical == "ACKNOWLEDGED:20261229T000900Z" } && alarms[1].count == 1 && alarms[1][0].snoozedID == "o")
+	}
+
+	@Test(arguments: [true, false]) func `別のカレンダーへ移すか分けても、後にした約束は元の予定の通知を指す`(moves: Bool) async throws {
+		let store = try await makeStore(fixed)
+		try await snooze(store, after: "20261228T120000", pressed: "20261229T090000")
+		let saved = try await text(store)
+		// 最初の回からなら分けずに移し、2 回目からなら分ける。
+		let day = moves ? "20261228T100000" : "20261229T100000"
+		let occurrence = try #require(CalendarEvent(saved, device: tokyo)?.occurrences(in: DateInterval(start: date(day), duration: 1), href: href, list: list).first)
+		var draft = try #require(EventDraft(occurrence, text: saved, device: tokyo))
+		if moves { draft.details.calendar = "/other/" } else { draft.details.title = "B" }
+		let created = try #require(draft.saving(.following, now: date("20261229T090100")).created.first)
+		let alarms = TaskDocument(created.text).alarms(in: "VEVENT"), original = try #require(alarms[0][0].alarmID)
+		#expect(original != "o" && alarms[1].first?.snoozedID == original)
+	}
+
 	@Test func `日時で決めた通知に番号がなくても、元の予定の通知を指す`() async throws {
 		let store = try await makeStore(fixed.replacing("UID:o\r\n", with: ""))
 		try await snooze(store, after: "20261228T120000", pressed: "20261229T090000")
