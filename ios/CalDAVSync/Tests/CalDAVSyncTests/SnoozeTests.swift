@@ -249,6 +249,17 @@ private func value(_ alarm: [TaskDocument.Line], _ name: String) -> String? { al
 		#expect(mine.alarms.allSatisfy { $0.snoozedID == nil && value($0, "TRIGGER") != "20261228T100600Z" })
 	}
 
+	@Test func `元の通知がない約束を片方で消したら、合わせても戻さない`() {
+		func text(_ title: String, _ alarms: [String], _ rule: String = "DAILY") -> String { ics("a", ["SUMMARY:\(title)"] + timed.dropFirst() + ["RRULE:FREQ=\(rule)"] + alarms) }
+		let left = alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=SNOOZE:o"), again = alarm("t", "20261228T100500Z", "RELATED-TO;RELTYPE=SNOOZE:o")
+		func ids(_ local: String, _ remote: String) -> [String] { TaskDocument(merge(base: text("A", left), local: local, remote: remote).text ?? "").alarms.compactMap(\.alarmID) }
+		for other in [text("B", left), text("A", left, "WEEKLY")] {
+			#expect(ids(text("A", []), other).isEmpty && ids(other, text("A", [])).isEmpty)
+		}
+		// 両方で変えたら、端末の方を採る。
+		#expect(ids(text("A", []), text("A", again)).isEmpty && ids(text("A", again), text("A", [])) == ["t"])
+	}
+
 	@Test func `長さで決まる通知を後にした間に期日が動いたら、約束を捨てる`() {
 		let relative = ["BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S", "UID:o", "END:VALARM"], base = ics("a", timed + relative)
 		let mine = ics("a", timed + relative.dropLast() + ["ACKNOWLEDGED:20261228T080500Z", "END:VALARM"] + alarm("s", "20261228T090500Z", "RELATED-TO;RELTYPE=SNOOZE:o"))
