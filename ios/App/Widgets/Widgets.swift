@@ -9,5 +9,8 @@ struct Widgets: WidgetBundle {
 		MonthWidget()
 		EventListWidget()
 		ListWidget()
+		NextEventWidget()
+		DueTodayWidget()
+		NewReminderControl()
 	}
 }

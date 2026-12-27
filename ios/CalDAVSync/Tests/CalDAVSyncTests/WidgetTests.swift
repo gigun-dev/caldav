@@ -93,9 +93,27 @@ import Testing
 		#expect(Calendar.gregorian(paris).dateComponents([.month, .day, .hour], from: moved.start) == DateComponents(month: 12, day: 28, hour: 0))
 	}
 
+	@Test func `終わっていないリマインダーの期日を、予定と同じ日まで書く`() async throws {
+		defer { try? FileManager.default.removeItem(at: file) }
+		let store = try await self.store([
+			"old": ics("old", "SUMMARY:先月", "DUE;VALUE=DATE:20261120"), "day": ics("day", "SUMMARY:日付", "DUE;VALUE=DATE:20261228"),
+			"time": ics("time", "SUMMARY:時刻", "DUE;TZID=Asia/Tokyo:20261227T170000"), "none": ics("none", "SUMMARY:期日なし"),
+			"far": ics("far", "SUMMARY:先", "DUE;VALUE=DATE:20270110"), "done": ics("done", "SUMMARY:済み", "STATUS:COMPLETED", "DUE;VALUE=DATE:20261227"),
+		])
+		let schedule = try await EventLibrary(store: store).widgetSchedule(hidden: [], now: date("20261227T092500"), device: tokyo)
+		#expect(try await store.writeWidgetContent(schedule))
+		let found = try #require(content?.deadlines(device: tokyo))
+		#expect(found.end == date("20270110"))
+		#expect(found.all.sorted { $0.date < $1.date } == [("先月", "20261120", false), ("時刻", "20261227T170000", true), ("日付", "20261228", false)]
+			.map { WidgetContent.Deadline(list: list, title: $0, date: date($1), hasTime: $2) })
+		// 時間帯が変わっても、日付だけの期日は同じ日付に、時刻のある期日は同じ瞬間に出す。
+		let paris = try #require(TimeZone(identifier: "Europe/Paris")), moved = try #require(content?.deadlines(device: paris)).all
+		#expect(Set(moved.map(\.date)) == [date("20261120", paris), date("20261228", paris), date("20261227T170000")])
+	}
+
 	@Test func `前の版が書いた内容も読める`() throws {
 		defer { try? FileManager.default.removeItem(at: file) }
-		try Data(#"{"lists":[]}"#.utf8).write(to: file)
-		#expect(content == WidgetContent(lists: []))
+		try Data(#"{"lists":[],"schedule":{"calendars":[],"events":[],"timeZone":"Asia/Tokyo","end":0}}"#.utf8).write(to: file)
+		#expect(content?.lists == [] && content?.schedule != nil && content?.deadlines() == nil)
 	}
 }

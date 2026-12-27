@@ -1,3 +1,4 @@
+import AppIntentsTesting
 import XCTest
 
 /// docs/modeling/16 の画面の動きを、アプリとサーバーを通して確かめる。
@@ -95,6 +96,32 @@ final class TasksUITests: XCTestCase {
 		done.tap()
 		XCTAssertEqual(titles(), ["Alpha", "Bravo", "Charlie"])
 		try await expectServer(["Alpha", "Bravo", "Charlie"])
+	}
+
+	/// コントロール「新規リマインダー」と同じ処理を、外から動かす。
+	func test新規リマインダーのボタンでどの画面からでも書き始める() async throws {
+		let create = IntentDefinitions(bundleIdentifier: "dev.gigun.caldav-client").intents["CreateReminder"].makeIntent()
+		app.navigationBars["Tasks"].buttons.firstMatch.tap()
+		app.show(.calendar)
+		try await create.run()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		app.typeText("A")
+		done.tap()
+		try await expectServer(["A"])
+		app.terminate()
+		try await create.run()
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+		app.typeText("B")
+		done.tap()
+		try await expectServer(["A", "B"])
+		// 詳細を開いていても、閉じて書き始める。
+		openDetails(of: "A")
+		try await create.run()
+		XCTAssert(app.navigationBars["詳細"].waitForNonExistence(timeout: 5))
+		XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+		app.typeText("C")
+		done.tap()
+		try await expectServer(["A", "B", "C"])
 	}
 
 	func test空白をタップすると末尾に書ける() async throws {

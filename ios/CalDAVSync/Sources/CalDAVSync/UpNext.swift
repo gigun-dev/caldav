@@ -18,7 +18,7 @@ public struct UpNext: Equatable, Sendable {
 	private let calendar: Calendar
 	private static let reach = 7
 	/// 時間割のほかは、始まってからこの間だけ出し、次の予定に譲る。
-	private static let grace: TimeInterval = 15 * 60
+	static let grace: TimeInterval = 15 * 60
 
 	public init(_ events: [EventOccurrence], now: Date, hidesAllDay: Bool = false, device: TimeZone = .current) {
 		let calendar = Calendar.gregorian(device), start = calendar.startOfDay(for: now)

@@ -1,8 +1,22 @@
 import AppIntents
 import CalDAVSync
 
+nonisolated protocol CalendarSelection {
+	var mirrorsApp: Bool { get }
+	var calendars: [CalendarEntity]? { get }
+}
+
+nonisolated extension CalendarSelection {
+	/// 予定を出すカレンダー。まだ選んでいなければ、すべて出す。
+	/// 純正は、すべてにチェックを付けて始める。`defaultResult` で配列を返しても、設定の画面には入らなかった(iOS 27.3)。
+	func shown(_ all: [WidgetContent.Schedule.Calendar]) -> Set<String> {
+		if mirrorsApp { return Set(all.filter { !$0.isHidden }.map(\.href)) }
+		return Set(calendars?.map(\.id) ?? all.map(\.href))
+	}
+}
+
 /// 長押しの設定。
-struct SelectCalendars: WidgetConfigurationIntent {
+struct SelectCalendars: WidgetConfigurationIntent, CalendarSelection {
 	static let title: LocalizedStringResource = "次はこちら"
 	static let description = IntentDescription("今後の予定とミーティングの最新情報を表示します。")
 
@@ -16,13 +30,6 @@ struct SelectCalendars: WidgetConfigurationIntent {
 		} otherwise: {
 			Summary { \.$mirrorsApp; \.$calendars; \.$hidesAllDay }
 		}
-	}
-
-	/// 予定を出すカレンダー。まだ選んでいなければ、すべて出す。
-	/// 純正は、すべてにチェックを付けて始める。`defaultResult` で配列を返しても、設定の画面には入らなかった(iOS 27.3)。
-	func shown(_ all: [WidgetContent.Schedule.Calendar]) -> Set<String> {
-		if mirrorsApp { return Set(all.filter { !$0.isHidden }.map(\.href)) }
-		return Set(calendars?.map(\.id) ?? all.map(\.href))
 	}
 }
 

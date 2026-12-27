@@ -111,6 +111,17 @@ private final class Pause: Sendable {
 		#expect(model.rows.map(\.title) == ["A", "B"])
 	}
 
+	@Test func `ボタンから書き始めるとき、空の新しい行があれば閉じずに使う`() async throws {
+		await model.load()
+		model.startNew()
+		let first = try #require(model.editing).href
+		model.startNew()
+		#expect(model.editing?.href == first && model.focused == .title(first) && model.rows.count == 1)
+		try type("A")
+		model.startNew()
+		#expect(model.rows.map(\.title) == ["A", ""] && model.editing?.href != first)
+	}
+
 	@Test func `次の行へ移った後に前の行の改行がもう一度届いても、次の行を閉じない`() async throws {
 		await model.load()
 		model.addAtEnd(); try type("A")

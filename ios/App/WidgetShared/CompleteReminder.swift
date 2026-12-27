@@ -23,5 +23,8 @@ struct CompleteReminder: AppIntent {
 /// アプリの処理を、ウィジェットの側からも見える形で渡す。
 nonisolated final class WidgetActions: Sendable {
 	let complete: @MainActor @Sendable (String, String?) async -> Void
-	init(complete: @escaping @MainActor @Sendable (String, String?) async -> Void) { self.complete = complete }
+	/// 新しいリマインダーを書き始める画面を開く。
+	let create: @MainActor @Sendable () -> Void
+
+	init(complete: @escaping @MainActor @Sendable (String, String?) async -> Void, create: @escaping @MainActor @Sendable () -> Void) { (self.complete, self.create) = (complete, create) }
 }

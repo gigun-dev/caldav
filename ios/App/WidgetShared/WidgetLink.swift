@@ -9,6 +9,8 @@ nonisolated enum WidgetLink {
 	static func url(list: String) -> URL? { url("list", ["href": list]) }
 	static func url(event: EventOccurrence) -> URL? { url("event", ["href": event.href, "start": "\(event.start.timeIntervalSinceReferenceDate)"]) }
 	static let today = url("today", [:])
+	/// リマインダーのリストの一覧。
+	static let lists = url("lists", [:])
 
 	private static func url(_ host: String, _ values: [String: String]) -> URL? {
 		var parts = URLComponents()
@@ -24,6 +26,7 @@ nonisolated enum WidgetLink {
 		case "event":
 			guard let href = value("href"), let start = value("start").flatMap(Double.init) else { return nil }
 			return AlertTarget(event: href, start: Date(timeIntervalSinceReferenceDate: start))
+		case "lists": return .allLists
 		case "today": return AlertTarget(day: .now)
 		default: return nil
 		}
