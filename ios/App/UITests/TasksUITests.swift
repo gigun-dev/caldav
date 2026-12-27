@@ -394,14 +394,15 @@ final class TasksUITests: XCTestCase {
 		try await waitForText(of: "Alpha", ["X-APPLE-PROXIMITY:ARRIVE", "X-TITLE=自宅:geo:35.681236,139.767125"])
 		openDetails(of: "Alpha")
 		app.swipeUp()
-		XCTAssert(app.buttons["自宅"].firstMatch.isSelected)
+		// 選んだ場所の行も「自宅」という名前のボタンなので、印の付いたものを探す。
+		let marked = app.buttons.matching(NSPredicate(format: "label == %@ AND selected == true", "自宅")).firstMatch
+		XCTAssert(marked.waitForExistence(timeout: 5))
 		attach("自宅")
 		// 「カスタム」を見て戻っても、印は位置で決まる。
 		app.buttons["カスタム"].firstMatch.tap()
 		XCTAssert(app.navigationBars["場所"].waitForExistence(timeout: 5))
 		app.navigationBars["場所"].buttons.firstMatch.tap()
-		XCTAssert(app.buttons["自宅"].firstMatch.waitForExistence(timeout: 5))
-		XCTAssert(app.buttons["自宅"].firstMatch.isSelected)
+		XCTAssert(marked.waitForExistence(timeout: 5))
 	}
 
 	func test乗車時と降車時を選べて用意のしかたを出す() async throws {
